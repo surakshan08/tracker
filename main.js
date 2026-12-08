@@ -44,34 +44,89 @@ if (!gotTheLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      if (!mainWindow.isVisible()) {
-        mainWindow.show();
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (lastGameStatus.running || mainWindow.isVisible()) {
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        if (!mainWindow.isVisible()) {
+          mainWindow.show();
+        }
+        mainWindow.focus();
+      } else if (tray && !tray.isDestroyed() && process.platform === 'win32') {
+        try {
+          tray.displayBalloon({
+            title: 'Tracker — Waiting for Game',
+            content: 'Running in system tray. Overlay will open automatically once ETS2 or ATS starts.'
+          });
+        } catch {}
       }
-      mainWindow.focus();
     }
   });
 }
 
 // ============================================================
-// GLOBAL VARIABLES
+// GLOBAL VARIABLES & PERSISTENT SETTINGS
 // ============================================================
 
 const { DiscordRPC, DEFAULT_CLIENT_ID } = require('./discord_rpc');
 
-const isSilentStart = process.argv.includes('--hidden') ||
-                      process.argv.includes('--minimized') ||
-                      process.argv.includes('--autostart');
-
 let mainWindow = null;
 let tray = null;
+let isQuitting = false;
 
 let isLocked = false;
 let isCompact = false;
 let bridgeProcess = null;
 let discordRpc = null;
 let discordRpcEnabled = true;
+
+let autoShowOnGameLaunch = true;
+let autoHideOnGameExit = true;
+let autoStartInitialized = false;
+
+function getSettingsPath() {
+  return path.join(app.getPath('userData'), 'tracker-settings.json');
+}
+
+function loadAppSettings() {
+  try {
+    const file = getSettingsPath();
+    if (fs.existsSync(file)) {
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (typeof parsed.autoShowOnGameLaunch === 'boolean') {
+        autoShowOnGameLaunch = parsed.autoShowOnGameLaunch;
+      }
+      if (typeof parsed.autoHideOnGameExit === 'boolean') {
+        autoHideOnGameExit = parsed.autoHideOnGameExit;
+      }
+      if (typeof parsed.autoStartInitialized === 'boolean') {
+        autoStartInitialized = parsed.autoStartInitialized;
+      }
+    }
+  } catch (err) {
+    console.warn('[Settings] Failed to load settings:', err.message);
+  }
+}
+
+function saveAppSettings() {
+  try {
+    const file = getSettingsPath();
+    fs.writeFileSync(
+      file,
+      JSON.stringify(
+        {
+          autoShowOnGameLaunch,
+          autoHideOnGameExit,
+          autoStartInitialized
+        },
+        null,
+        2
+      ),
+      'utf8'
+    );
+  } catch (err) {
+    console.warn('[Settings] Failed to save settings:', err.message);
+  }
+}
 
 // ============================================================
 // AUTO UPDATER (GITHUB RELEASES & GIT AUTO-PULL)
@@ -458,7 +513,7 @@ function startBridge() {
 
       bridgeProcess = spawn(
         p,
-        [],
+        ['--parent-pid', String(process.pid)],
         {
           cwd: path.dirname(p),
           windowsHide: true,
@@ -548,7 +603,8 @@ function createWindow() {
     // WINDOW SIZE & VISIBILITY
     // --------------------------------------------------------
 
-    show: !isSilentStart,
+    // Always start hidden in the system tray; only show once ETS2 / ATS is open
+    show: false,
 
     width: winW,
     height: winH,
@@ -697,6 +753,24 @@ function createWindow() {
     }
   );
 
+  // Sync current game status once renderer finishes loading
+  mainWindow.webContents.on('did-finish-load', () => {
+    if (lastGameStatus.running) {
+      sendToWindow('game-status-changed', {
+        ...lastGameStatus,
+        justLaunched: false
+      });
+    }
+  });
+
+  // Hide to system tray instead of exiting when user closes window
+  mainWindow.on('close', (event) => {
+    if (!isQuitting) {
+      event.preventDefault();
+      mainWindow.hide();
+    }
+  });
+
   // ==========================================================
   // WINDOW CLOSED
   // ==========================================================
@@ -708,6 +782,158 @@ function createWindow() {
       mainWindow = null;
     }
   );
+}
+
+// ============================================================
+// TRAY MENU BUILDER
+// ============================================================
+
+function buildTrayMenu() {
+  const isUpdateReady = !!downloadedUpdateInfo;
+  const gameStatusLabel = lastGameStatus.running
+    ? `🎮 ${lastGameStatus.gameName} (Active)`
+    : '⏳ Standby (Waiting for ETS2 / ATS)';
+
+  return Menu.buildFromTemplate([
+    {
+      label: `🚚 Tracker (v${app.getVersion()})`,
+      enabled: false
+    },
+    {
+      label: gameStatusLabel,
+      enabled: false
+    },
+    {
+      type: 'separator'
+    },
+    ...(isUpdateReady ? [
+      {
+        label: `⚡ Restart to Install Update (v${downloadedUpdateInfo.version})`,
+        click: () => {
+          isQuitting = true;
+          autoUpdater.quitAndInstall(false, true);
+        }
+      },
+      {
+        type: 'separator'
+      }
+    ] : []),
+    {
+      label: 'Show / Hide',
+      click: () => {
+        if (!mainWindow || mainWindow.isDestroyed()) return;
+        if (mainWindow.isVisible()) {
+          mainWindow.hide();
+        } else {
+          if (mainWindow.isMinimized()) mainWindow.restore();
+          mainWindow.show();
+          mainWindow.focus();
+        }
+      }
+    },
+    {
+      label: 'Lock Position',
+      type: 'checkbox',
+      checked: isLocked,
+      click: (item) => {
+        if (!mainWindow || mainWindow.isDestroyed()) return;
+        isLocked = item.checked;
+        mainWindow.webContents.send('lock-toggle', isLocked);
+        if (isLocked) {
+          mainWindow.setIgnoreMouseEvents(true, { forward: true });
+        } else {
+          mainWindow.setIgnoreMouseEvents(false);
+        }
+      }
+    },
+    {
+      label: 'Compact Mode',
+      type: 'checkbox',
+      checked: isCompact,
+      click: (item) => {
+        if (!mainWindow || mainWindow.isDestroyed()) return;
+        isCompact = item.checked;
+        mainWindow.webContents.send('compact-toggle', isCompact);
+        if (isCompact) {
+          mainWindow.setSize(450, 190);
+        } else {
+          mainWindow.setSize(450, 720);
+        }
+      }
+    },
+    {
+      label: 'Discord Rich Presence',
+      type: 'checkbox',
+      checked: discordRpcEnabled,
+      click: (item) => {
+        discordRpcEnabled = item.checked;
+        if (discordRpc) {
+          discordRpc.setEnabled(discordRpcEnabled);
+        }
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('discord-toggle-state', discordRpcEnabled);
+        }
+      }
+    },
+    {
+      label: 'Start with Windows',
+      type: 'checkbox',
+      checked: isAutoStartEnabled(),
+      click: (item) => {
+        autoStartInitialized = true;
+        saveAppSettings();
+        setAutoStart(item.checked);
+        updateTrayMenu();
+      }
+    },
+    {
+      label: 'Check for Updates...',
+      click: () => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          if (!mainWindow.isVisible()) mainWindow.show();
+          mainWindow.focus();
+        }
+        triggerAutoUpdateCheck();
+      }
+    },
+    {
+      label: 'Reset Position',
+      click: () => {
+        if (!mainWindow || mainWindow.isDestroyed()) return;
+        const { width: sw } = screen.getPrimaryDisplay().workAreaSize;
+        mainWindow.setPosition(sw - 470, 20);
+      }
+    },
+    {
+      type: 'separator'
+    },
+    {
+      label: 'Opacity',
+      submenu: [
+        { label: '100%', click: () => mainWindow && !mainWindow.isDestroyed() && mainWindow.setOpacity(1.0) },
+        { label: '90%', click: () => mainWindow && !mainWindow.isDestroyed() && mainWindow.setOpacity(0.9) },
+        { label: '80%', click: () => mainWindow && !mainWindow.isDestroyed() && mainWindow.setOpacity(0.8) },
+        { label: '70%', click: () => mainWindow && !mainWindow.isDestroyed() && mainWindow.setOpacity(0.7) },
+        { label: '50%', click: () => mainWindow && !mainWindow.isDestroyed() && mainWindow.setOpacity(0.5) }
+      ]
+    },
+    {
+      type: 'separator'
+    },
+    {
+      label: 'Quit',
+      click: () => {
+        isQuitting = true;
+        app.quit();
+      }
+    }
+  ]);
+}
+
+function updateTrayMenu() {
+  if (tray && !tray.isDestroyed()) {
+    tray.setContextMenu(buildTrayMenu());
+  }
 }
 
 // ============================================================
@@ -779,145 +1005,8 @@ function createTray() {
     })
   );
 
-  // ==========================================================
-  // TRAY MENU BUILDER
-  // ==========================================================
-
-  function buildTrayMenu() {
-    const isUpdateReady = !!downloadedUpdateInfo;
-    return Menu.buildFromTemplate([
-      {
-        label: `🚚 Tracker (v${app.getVersion()})`,
-        enabled: false
-      },
-      {
-        type: 'separator'
-      },
-      ...(isUpdateReady ? [
-        {
-          label: `⚡ Restart to Install Update (v${downloadedUpdateInfo.version})`,
-          click: () => {
-            autoUpdater.quitAndInstall(false, true);
-          }
-        },
-        {
-          type: 'separator'
-        }
-      ] : []),
-      {
-        label: 'Show / Hide',
-        click: () => {
-          if (!mainWindow) return;
-          if (mainWindow.isVisible()) {
-            mainWindow.hide();
-          } else {
-            mainWindow.show();
-          }
-        }
-      },
-      {
-        label: 'Lock Position',
-        type: 'checkbox',
-        checked: isLocked,
-        click: (item) => {
-          if (!mainWindow) return;
-          isLocked = item.checked;
-          mainWindow.webContents.send('lock-toggle', isLocked);
-          if (isLocked) {
-            mainWindow.setIgnoreMouseEvents(true, { forward: true });
-          } else {
-            mainWindow.setIgnoreMouseEvents(false);
-          }
-        }
-      },
-      {
-        label: 'Compact Mode',
-        type: 'checkbox',
-        checked: isCompact,
-        click: (item) => {
-          if (!mainWindow) return;
-          isCompact = item.checked;
-          mainWindow.webContents.send('compact-toggle', isCompact);
-          if (isCompact) {
-            mainWindow.setSize(450, 190);
-          } else {
-            mainWindow.setSize(450, 720);
-          }
-        }
-      },
-      {
-        label: 'Discord Rich Presence',
-        type: 'checkbox',
-        checked: discordRpcEnabled,
-        click: (item) => {
-          discordRpcEnabled = item.checked;
-          if (discordRpc) {
-            discordRpc.setEnabled(discordRpcEnabled);
-          }
-          if (mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.webContents.send('discord-toggle-state', discordRpcEnabled);
-          }
-        }
-      },
-      {
-        label: 'Start with Windows',
-        type: 'checkbox',
-        checked: isAutoStartEnabled(),
-        click: (item) => {
-          setAutoStart(item.checked);
-        }
-      },
-      {
-        label: 'Check for Updates...',
-        click: () => {
-          if (mainWindow && !mainWindow.isDestroyed()) {
-            if (!mainWindow.isVisible()) mainWindow.show();
-            mainWindow.focus();
-          }
-          checkForUpdatesManual();
-        }
-      },
-      {
-        label: 'Reset Position',
-        click: () => {
-          if (!mainWindow) return;
-          const { width: sw } = screen.getPrimaryDisplay().workAreaSize;
-          mainWindow.setPosition(sw - 470, 20);
-        }
-      },
-      {
-        type: 'separator'
-      },
-      {
-        label: 'Opacity',
-        submenu: [
-          { label: '100%', click: () => mainWindow && mainWindow.setOpacity(1.0) },
-          { label: '90%', click: () => mainWindow && mainWindow.setOpacity(0.9) },
-          { label: '80%', click: () => mainWindow && mainWindow.setOpacity(0.8) },
-          { label: '70%', click: () => mainWindow && mainWindow.setOpacity(0.7) },
-          { label: '50%', click: () => mainWindow && mainWindow.setOpacity(0.5) }
-        ]
-      },
-      {
-        type: 'separator'
-      },
-      {
-        label: 'Quit',
-        click: () => {
-          app.quit();
-        }
-      }
-    ]);
-  }
-
-  function updateTrayMenu() {
-    if (tray && !tray.isDestroyed()) {
-      tray.setContextMenu(buildTrayMenu());
-    }
-  }
-
   tray.setToolTip(
-    'Tracker — TruckersMP Job Tracker & Overlay'
+    'Tracker — Standby (Waiting for ETS2 / ATS)'
   );
 
   tray.setContextMenu(
@@ -928,7 +1017,7 @@ function createTray() {
     'click',
     () => {
 
-      if (!mainWindow) {
+      if (!mainWindow || mainWindow.isDestroyed()) {
         return;
       }
 
@@ -940,7 +1029,11 @@ function createTray() {
 
       } else {
 
+        if (mainWindow.isMinimized()) {
+          mainWindow.restore();
+        }
         mainWindow.show();
+        mainWindow.focus();
       }
     }
   );
@@ -1007,27 +1100,38 @@ ipcMain.on(
 );
 
 // ============================================================
-// IPC — MINIMIZE
+// IPC — MINIMIZE (HIDE TO TRAY)
 // ============================================================
 
 ipcMain.on(
   'window-minimize',
   () => {
 
-    if (mainWindow) {
-      mainWindow.minimize();
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.hide();
     }
   }
 );
 
 // ============================================================
-// IPC — CLOSE
+// IPC — CLOSE (HIDE TO TRAY SO GAME WATCHER STAYS ACTIVE)
 // ============================================================
 
 ipcMain.on(
   'window-close',
   () => {
 
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.hide();
+    }
+  }
+);
+
+ipcMain.on(
+  'app-quit',
+  () => {
+
+    isQuitting = true;
     app.quit();
   }
 );
@@ -1107,7 +1211,7 @@ ipcMain.handle(
           {
             headers: {
               'User-Agent':
-                'Tracker/1.0 (Developer: Sukku; TruckersMP Overlay)'
+                `Tracker/${app.getVersion()} (Developer: Sukku; TruckersMP Overlay)`
             }
           }
         );
@@ -1178,97 +1282,170 @@ ipcMain.handle('discord-get-status', () => {
 // IPC & WATCHER — GAME PROCESS DETECTION (ETS2 & ATS)
 // ============================================================
 
-let cachedGameCheck = { timestamp: 0, result: { running: false, game: null, gameName: null, exe: null } };
-let lastGameStatus = { running: false, game: null, gameName: null, exe: null };
+let cachedGameCheck = { timestamp: 0, result: { running: false, game: null, gameName: null, exe: null, pid: null } };
+let lastGameStatus = { running: false, game: null, gameName: null, exe: null, pid: null };
+let shownForGameSessionKey = null;
+let consecutiveGameMisses = 0;
+let gameCheckInFlight = false;
 let gameWatcherInterval = null;
-let autoShowOnGameLaunch = true;
-let autoHideOnGameExit = false;
 
 function checkGameProcessDirect() {
   return new Promise((resolve) => {
     if (process.platform !== 'win32') {
-      const res = { running: false, game: null, gameName: null, exe: null };
+      const res = { running: false, game: null, gameName: null, exe: null, pid: null };
       cachedGameCheck = { timestamp: Date.now(), result: res };
       return resolve(res);
     }
 
     const { exec } = require('child_process');
-    exec('tasklist /FI "IMAGENAME eq eurotrucks2.exe" /FI "IMAGENAME eq amtrucks.exe" /FO CSV /NH', { windowsHide: true, timeout: 2500 }, (err, stdout) => {
-      let res = { running: false, game: null, gameName: null, exe: null };
-      if (!err && stdout) {
-        const lower = stdout.toLowerCase();
-        if (lower.includes('amtrucks.exe')) {
-          res = {
+    // Note: tasklist ANDs multiple /FI filters, so list all processes in CSV and match exact image names.
+    exec('tasklist /FO CSV /NH', { windowsHide: true, timeout: 4000, maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => {
+      if (err || !stdout) {
+        return resolve({ error: true });
+      }
+
+      let foundETS2 = null;
+      let foundATS = null;
+      const lines = stdout.split(/\r?\n/);
+
+      for (const line of lines) {
+        const match = line.match(/^"([^"]+)","(\d+)"/);
+        if (!match) continue;
+        const img = match[1].toLowerCase();
+        const pid = match[2];
+
+        if (img === 'amtrucks.exe' && !foundATS) {
+          foundATS = {
             running: true,
             game: 'ATS',
             gameName: 'American Truck Simulator',
-            exe: 'amtrucks.exe'
+            exe: 'amtrucks.exe',
+            pid
           };
-        } else if (lower.includes('eurotrucks2.exe')) {
-          res = {
+        } else if (img === 'eurotrucks2.exe' && !foundETS2) {
+          foundETS2 = {
             running: true,
             game: 'ETS2',
             gameName: 'Euro Truck Simulator 2',
-            exe: 'eurotrucks2.exe'
+            exe: 'eurotrucks2.exe',
+            pid
           };
         }
+
+        if (foundATS && foundETS2) break;
       }
+
+      const res = foundATS || foundETS2 || {
+        running: false,
+        game: null,
+        gameName: null,
+        exe: null,
+        pid: null
+      };
+
       cachedGameCheck = { timestamp: Date.now(), result: res };
       resolve(res);
     });
   });
 }
 
+function showOverlayOnceForGame(sessionKey) {
+  if (!autoShowOnGameLaunch) return;
+  if (!sessionKey || shownForGameSessionKey === sessionKey) return;
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+
+  shownForGameSessionKey = sessionKey;
+
+  if (mainWindow.isMinimized()) {
+    mainWindow.restore();
+  }
+  if (!mainWindow.isVisible()) {
+    // showInactive avoids kicking DirectX fullscreen ETS2/ATS out of focus
+    mainWindow.showInactive();
+  }
+  mainWindow.setAlwaysOnTop(true, 'screen-saver', 1);
+}
+
 function startGameWatcher() {
   if (gameWatcherInterval) return;
 
   async function check() {
-    const current = await checkGameProcessDirect();
-    const wasRunning = lastGameStatus.running;
-    const isRunning = current.running;
-    const gameChanged = lastGameStatus.game !== current.game;
+    if (gameCheckInFlight) return;
+    gameCheckInFlight = true;
 
-    if (isRunning && (!wasRunning || gameChanged)) {
-      // Game launched or switched
-      console.log(`[GameWatcher] Game detected: ${current.gameName} (${current.game})`);
-      startBridge();
-      if (tray && !tray.isDestroyed()) {
-        tray.setToolTip(`Tracker — ${current.gameName} Playing`);
+    try {
+      const current = await checkGameProcessDirect();
+      if (!current || current.error) {
+        return;
       }
-      sendToWindow('game-status-changed', {
-        ...current,
-        justLaunched: true
-      });
-      if (autoShowOnGameLaunch && mainWindow && !mainWindow.isDestroyed()) {
-        if (!mainWindow.isVisible()) {
-          mainWindow.show();
+
+      const wasRunning = lastGameStatus.running;
+      const isRunning = current.running;
+
+      if (isRunning) {
+        consecutiveGameMisses = 0;
+        const sessionKey = `${current.game}:${current.pid || 'active'}`;
+        const gameChanged = lastGameStatus.game !== current.game;
+        const pidChanged = lastGameStatus.pid !== current.pid;
+
+        if (!wasRunning || gameChanged || pidChanged) {
+          console.log(`[GameWatcher] Game detected: ${current.gameName} (${current.game}, PID ${current.pid})`);
+          startBridge();
+          lastGameStatus = current;
+
+          if (tray && !tray.isDestroyed()) {
+            tray.setToolTip(`Tracker — ${current.gameName} Playing`);
+            updateTrayMenu();
+          }
+          sendToWindow('game-status-changed', {
+            ...current,
+            justLaunched: true
+          });
+        } else {
+          lastGameStatus = current;
         }
-        if (mainWindow.isMinimized()) {
-          mainWindow.restore();
+
+        // Open overlay ONCE per game launch (will not re-open if user hides/minimizes during the same session)
+        showOverlayOnceForGame(sessionKey);
+      } else if (wasRunning) {
+        consecutiveGameMisses += 1;
+        // Require 2 consecutive negative checks (~4s) to ignore transient OS hiccups
+        if (consecutiveGameMisses < 2) {
+          return;
         }
+
+        consecutiveGameMisses = 0;
+        shownForGameSessionKey = null;
+        lastGameStatus = current;
+
+        console.log('[GameWatcher] Game closed. Tracker hiding to Standby.');
+        stopBridge();
+
+        if (discordRpc) {
+          discordRpc.clearActivity();
+        }
+        if (tray && !tray.isDestroyed()) {
+          tray.setToolTip('Tracker — Standby (Waiting for ETS2 / ATS)');
+          updateTrayMenu();
+        }
+        sendToWindow('game-status-changed', {
+          running: false,
+          game: null,
+          gameName: null,
+          exe: null,
+          pid: null,
+          justClosed: true
+        });
+        if (autoHideOnGameExit && mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
+          mainWindow.hide();
+        }
+      } else {
+        consecutiveGameMisses = 0;
+        lastGameStatus = current;
       }
-    } else if (!isRunning && wasRunning) {
-      // Game closed
-      console.log('[GameWatcher] Game closed. Tracker entering Standby.');
-      if (discordRpc) {
-        discordRpc.clearActivity();
-      }
-      if (tray && !tray.isDestroyed()) {
-        tray.setToolTip('Tracker — Standby (Waiting for ETS2 / ATS)');
-      }
-      sendToWindow('game-status-changed', {
-        running: false,
-        game: null,
-        gameName: null,
-        exe: null,
-        justClosed: true
-      });
-      if (autoHideOnGameExit && mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.hide();
-      }
+    } finally {
+      gameCheckInFlight = false;
     }
-
-    lastGameStatus = current;
   }
 
   // Initial check
@@ -1279,18 +1456,21 @@ function startGameWatcher() {
 
 ipcMain.handle('detect-game-process', async () => {
   const now = Date.now();
-  if (now - cachedGameCheck.timestamp < 1200) {
+  if (now - cachedGameCheck.timestamp < 1500) {
     return cachedGameCheck.result;
   }
-  return checkGameProcessDirect();
+  const res = await checkGameProcessDirect();
+  return res && !res.error ? res : lastGameStatus;
 });
 
 ipcMain.on('set-auto-show-game', (event, enable) => {
   autoShowOnGameLaunch = !!enable;
+  saveAppSettings();
 });
 
 ipcMain.on('set-auto-hide-game', (event, enable) => {
   autoHideOnGameExit = !!enable;
+  saveAppSettings();
 });
 
 ipcMain.handle('get-game-settings', () => {
@@ -1305,7 +1485,10 @@ ipcMain.handle('get-autostart', () => {
 });
 
 ipcMain.on('set-autostart', (event, enable) => {
+  autoStartInitialized = true;
+  saveAppSettings();
   setAutoStart(!!enable);
+  updateTrayMenu();
 });
 
 // ============================================================
@@ -1336,6 +1519,7 @@ ipcMain.on('start-download-update', () => {
 
 ipcMain.on('quit-and-install-update', () => {
   console.log('[AutoUpdater] Quitting and installing update...');
+  isQuitting = true;
   autoUpdater.quitAndInstall(false, true);
 });
 
@@ -1349,24 +1533,28 @@ app.whenReady().then(() => {
     'com.tracker.overlay'
   );
 
-  // Start SCS bridge
-  startBridge();
+  // Load persisted game visibility & startup settings
+  loadAppSettings();
 
   // Initialize Discord Rich Presence
   initDiscordRPC();
 
-  // Ensure auto-start on boot is registered (runs silently in tray)
-  if (!isAutoStartEnabled()) {
-    setAutoStart(true);
+  // Register Start with Windows on first launch only (respects user toggle thereafter)
+  if (!autoStartInitialized) {
+    if (!isAutoStartEnabled()) {
+      setAutoStart(true);
+    }
+    autoStartInitialized = true;
+    saveAppSettings();
   }
 
-  // Create overlay
+  // Create overlay (always starts hidden in system tray until ETS2 / ATS is detected)
   createWindow();
 
   // Create tray
   createTray();
 
-  // Start background game process watcher (auto detects ETS2 / ATS launch)
+  // Start background game process watcher (starts bridge & opens overlay once ETS2 / ATS runs)
   startGameWatcher();
 
   // Schedule auto-update checks for users
@@ -1389,10 +1577,18 @@ app.whenReady().then(() => {
 // APPLICATION EXIT
 // ============================================================
 
+app.on('before-quit', () => {
+  isQuitting = true;
+});
+
 app.on(
   'will-quit',
   () => {
 
+    if (gameWatcherInterval) {
+      clearInterval(gameWatcherInterval);
+      gameWatcherInterval = null;
+    }
     stopBridge();
     cleanupDiscordRPC();
   }
@@ -1405,10 +1601,10 @@ app.on(
 app.on(
   'window-all-closed',
   () => {
-
-    stopBridge();
-    cleanupDiscordRPC();
-
-    app.quit();
+    if (isQuitting) {
+      stopBridge();
+      cleanupDiscordRPC();
+      app.quit();
+    }
   }
 );

@@ -56,21 +56,21 @@ if (filesToUpload.length === 0) {
 // 3. Compose Release Notes
 const releaseNotes = `## 🚛 Tracker v${version} — Release Notes
 
-### 🌟 New Features & Enhancements in v${version}:
-- 🚚 **Live Dispatched Job Tracking for ATS & ETS2**:
-  - Full support for tracking manually dispatched jobs or quick presets with live truck odometer telemetry.
-  - Automatic distance progression via real-time odometer delta tracking and speed integration while driving in ATS or ETS2.
-  - Automatic delivery completion, VTC score calculation, and formatted Discord receipts upon reaching target distance.
-- 🏙️ **Dynamic Autocomplete & Datalists for ATS & ETS2**:
-  - Smart autocomplete for origin/destination cities, companies (Wallbert, Charged, Coastline Mining, Bitumen, etc.), and authentic cargo types.
-  - Automatic context switching when toggling between ATS and ETS2.
-- 🇺🇸 **Dual-Game Telemetry & Native MMF Bridge**:
-  - Real-time detection across ATS and ETS2 on native high-speed bridge (\`port 3737\`) and SCS REST (\`port 25555\`).
-  - Truck brand/model detection (Peterbilt, Kenworth, Freightliner, Mack, International, Volvo, Scania).
-- 📋 **Logbook Multi-Game Filters & Currency Formatting**:
-  - Filter delivery records by **All**, **🇪🇺 ETS2**, or **🇺🇸 ATS** with dynamic totals and currency formatting (\`$\` for ATS, \`€\` for ETS2).
+### 🌟 New Features & Fixes in v${version}:
+- 🎮 **Smart Game-Only Overlay & Tray Mode**:
+  - Always starts silently in the system tray (even when launched manually) and opens **once** when **ETS2** or **ATS** launches without stealing fullscreen focus.
+  - Hiding or closing the overlay keeps it tucked away in the tray for the rest of that game session, and exiting the game automatically hides Tracker back to standby.
+  - Fixed Windows process detection so both \`eurotrucks2.exe\` and \`amtrucks.exe\` are reliably detected.
+- 🚚 **ETS2 & ATS 1.62+ Telemetry Bridge & Compatibility**:
+  - Updated native C# MMF bridge (\`port 3737\`) with live \`engineOn\` / \`electricOn\` detection, accurate cargo damage reporting, game/SDK version metadata, live fuel range, MPH cruise control, and automatic parent-PID cleanup.
+  - Fixed MPH unit double-conversion across cockpit speed limit, cruise control, compact HUD, ETA, and Discord Rich Presence.
+  - Expanded ATS & ETS2 city autocomplete datalists for the latest map DLCs.
+- 🛠️ **Stability & Updater Fixes**:
+  - Fixed system tray "Check for Updates..." and update-ready menu refresh errors, updated repository metadata (\`surakshan08/tracker\`), and reduced idle standby polling overhead.
+- 🚚 **Live Dispatched Job Tracking & Logbook**:
+  - Full support for tracking in-game and manually dispatched jobs across **🇪🇺 ETS2** and **🇺🇸 ATS** with odometer progress, multi-game logbook filtering, currency formatting (\`€\` / \`$\`), and formatted Discord receipts.
 - 💬 **Discord Rich Presence & 60+ FPS Cockpit Gauges**:
-  - Live Discord Rich Presence showing active game, route, cargo weight, speed, and elapsed time.
+  - Live Discord Rich Presence showing active game, route, cargo progress, speed, and elapsed time.
 
 ---
 

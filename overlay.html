@@ -68,7 +68,7 @@
                         <line x1="5" y1="12" x2="19" y2="12" />
                     </svg>
                 </button>
-                <button class="tb-btn tb-close" id="btnClose" title="Close App">
+                <button class="tb-btn tb-close" id="btnClose" title="Hide to System Tray (Right-click tray icon to Quit)">
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                         <line x1="18" y1="6" x2="6" y2="18" />
                         <line x1="6" y1="6" x2="18" y2="18" />
@@ -889,7 +889,7 @@
                     <div class="discord-setting-row">
                         <div class="discord-setting-info">
                             <div class="discord-setting-name">Auto-Show on Game Launch</div>
-                            <div class="discord-setting-desc">Bring Tracker up as soon as ETS2 / ATS starts</div>
+                            <div class="discord-setting-desc">Open Tracker once when ETS2 / ATS starts (stays in tray otherwise)</div>
                         </div>
                         <label class="toggle-switch">
                             <input type="checkbox" id="toggleAutoShowGame" checked>
@@ -901,10 +901,10 @@
                     <div class="discord-setting-row">
                         <div class="discord-setting-info">
                             <div class="discord-setting-name">Auto-Hide when Game Closes</div>
-                            <div class="discord-setting-desc">Minimize Tracker to tray when ETS2 / ATS exits</div>
+                            <div class="discord-setting-desc">Hide Tracker back to system tray when ETS2 / ATS exits</div>
                         </div>
                         <label class="toggle-switch">
-                            <input type="checkbox" id="toggleAutoHideGame">
+                            <input type="checkbox" id="toggleAutoHideGame" checked>
                             <span class="toggle-slider"></span>
                         </label>
                     </div>
@@ -964,7 +964,7 @@
             <div class="footer-right">
                 <span class="footer-edition">Tracker</span>
                 <span class="footer-sep">•</span>
-                <span class="footer-version" id="footerVersion" title="Click to check for updates" style="cursor: pointer;">v1.1.5</span>
+                <span class="footer-version" id="footerVersion" title="Click to check for updates" style="cursor: pointer;">v1.1.6</span>
                 <span class="resize-handle" id="resizeHandle" title="Drag to resize / Double-click to reset (450x720)">
                     <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor">
                         <path d="M22 22H20V20H22V22ZM22 18H20V16H22V18ZM18 22H16V20H18V22ZM22 14H20V12H22V14ZM18 18H16V16H18V18ZM14 22H12V20H14V22Z"/>
@@ -1114,7 +1114,7 @@
                         <span class="update-rocket-icon">🚀</span>
                         <div>
                             <h3 id="updateModalTitle">Update Available</h3>
-                            <span class="update-tag" id="updateModalVersionTag">v1.2.0</span>
+                            <span class="update-tag" id="updateModalVersionTag">v1.1.6</span>
                         </div>
                     </div>
                     <button class="modal-close-btn" id="btnCloseUpdateModal">&times;</button>
@@ -1123,12 +1123,12 @@
                     <div class="update-current-compare">
                         <div class="update-ver-col">
                             <span class="update-ver-label">INSTALLED</span>
-                            <span class="update-ver-num" id="updateCurrentVer">v1.1.0</span>
+                            <span class="update-ver-num" id="updateCurrentVer">v1.1.6</span>
                         </div>
                         <div class="update-ver-arrow">➔</div>
                         <div class="update-ver-col">
                             <span class="update-ver-label">NEW VERSION</span>
-                            <span class="update-ver-num new-ver" id="updateNewVer">v1.2.0</span>
+                            <span class="update-ver-num new-ver" id="updateNewVer">v1.1.6</span>
                         </div>
                     </div>
 

@@ -32,6 +32,7 @@ let activeGame = {
     code: null, // 'ETS2' | 'ATS' | null
     name: 'No Game Running',
     exe: null,
+    version: '',
     isProcessRunning: false,
     isTelemetryLive: false,
     isPaused: false,
@@ -43,6 +44,7 @@ let previousGameCode = null;
 let selectedDispatchGame = 'ETS2';
 let selectedLogbookGameFilter = 'ALL'; // 'ALL' | 'ETS2' | 'ATS'
 let gameProcessCheckInterval = null;
+let lastIdleTelemetryPoll = 0;
 
 function normalizeGame(rawGame) {
     if (!rawGame) return null;
@@ -82,7 +84,7 @@ let discordSessionStart = Date.now();
 let discordPresenceInterval = null;
 let discordElapsedTimer = null;
 
-// Telemetry live values
+// Telemetry live values (speed, limit, cruise, fuelRange stored canonically in metric km/h & km)
 let currentSpeed = 0;
 let animatedSpeed = 0;
 let lastSpeedFrameTime = null;
@@ -93,6 +95,7 @@ let currentCruise = 0;
 let currentRpm = 0;
 let animatedRpm = 0;
 let currentFuel = 100; // percentage
+let currentFuelRange = 0; // km from telemetry
 let currentTruckDmg = 0.0;
 let currentCargoDmg = 0.0;
 
@@ -119,7 +122,7 @@ const JOB_PRESETS = [
     { originCity: 'El Paso', originCompany: 'Vitas Power', destCity: 'San Antonio', destCompany: 'Eddy\'s', cargo: 'Aviation Fuel & Additives', weight: 22.0, distance: 880, income: 46200, game: 'ATS' }
 ];
 
-// Autocomplete Databases for Dynamic Route Dispatcher (ATS & ETS2)
+// Autocomplete Databases for Dynamic Route Dispatcher (ATS & ETS2 — updated for 1.62+ DLCs)
 const ATS_CITIES = [
     'Los Angeles', 'Las Vegas', 'San Francisco', 'Seattle', 'Phoenix',
     'Denver', 'Dallas', 'Houston', 'Salt Lake City', 'Portland',
@@ -127,7 +130,10 @@ const ATS_CITIES = [
     'Austin', 'Boise', 'Spokane', 'Tucson', 'Sacramento',
     'Fresno', 'Bakersfield', 'Cheyenne', 'Santa Fe', 'Flagstaff',
     'Casper', 'Billings', 'Helena', 'Olympia', 'Salem',
-    'Tacoma', 'Eugene', 'Redding', 'Stockton', 'Carson City'
+    'Tacoma', 'Eugene', 'Redding', 'Stockton', 'Carson City',
+    'Oklahoma City', 'Tulsa', 'Wichita', 'Kansas City', 'Omaha',
+    'Lincoln', 'Little Rock', 'St. Louis', 'Des Moines', 'New Orleans',
+    'Baton Rouge', 'Chicago', 'Sioux Falls'
 ];
 
 const ATS_COMPANIES = [
@@ -152,7 +158,10 @@ const ETS2_CITIES = [
     'London', 'Frankfurt', 'Stockholm', 'Munich', 'Warsaw',
     'Geneva', 'Brussels', 'Vienna', 'Rome', 'Madrid',
     'Barcelona', 'Lyon', 'Zurich', 'Oslo', 'Helsinki',
-    'Copenhagen', 'Budapest', 'Bratislava', 'Luxembourg', 'Manchester'
+    'Copenhagen', 'Budapest', 'Bratislava', 'Luxembourg', 'Manchester',
+    'Athens', 'Thessaloniki', 'Belgrade', 'Zagreb', 'Ljubljana',
+    'Sarajevo', 'Sofia', 'Bucharest', 'Istanbul', 'Lisbon',
+    'Porto', 'Trondheim', 'Tromsø', 'Oulu', 'Rovaniemi'
 ];
 
 const ETS2_COMPANIES = [
@@ -506,26 +515,28 @@ function setupTelemetryControls() {
     });
 
     document.getElementById('btnToggleUnit').addEventListener('click', () => {
-        const prevUnit = driverProfile.unit;
         driverProfile.unit = driverProfile.unit === 'kmh' ? 'mph' : 'kmh';
-        if (driverProfile.unit === 'mph' && prevUnit === 'kmh') {
-            currentSpeed = currentSpeed * 0.621371;
-            animatedSpeed = animatedSpeed * 0.621371;
-        } else if (driverProfile.unit === 'kmh' && prevUnit === 'mph') {
-            currentSpeed = currentSpeed / 0.621371;
-            animatedSpeed = animatedSpeed / 0.621371;
-        }
         saveProfile();
-        updateSpeedometer();
+        updateCockpitDisplays();
+        updateCompactHUD();
+        updateDiscordPreview();
     });
 }
 
 function startTelemetryPolling() {
     if (telemetryPollInterval) clearInterval(telemetryPollInterval);
-    telemetryPollInterval = setInterval(pollSCS, 250); // 4 updates/sec for smooth cockpit response
+    telemetryPollInterval = setInterval(() => {
+        if (!activeGame.isProcessRunning && !telemetryConnected && !isDemoMode) {
+            // Throttle polling while standing by in tray with no game running
+            const now = Date.now();
+            if (now - lastIdleTelemetryPoll < 3000) return;
+            lastIdleTelemetryPoll = now;
+        }
+        pollSCS();
+    }, 250); // 4 updates/sec while driving; throttled to every 3s on standby
 
     if (gameProcessCheckInterval) clearInterval(gameProcessCheckInterval);
-    gameProcessCheckInterval = setInterval(checkGameProcess, 1500); // Check running game executable every 1.5s
+    gameProcessCheckInterval = setInterval(checkGameProcess, 2500); // Sync running game process
     checkGameProcess();
 
     // Listen for real-time game status broadcast from main.js watcher
@@ -548,10 +559,12 @@ function startTelemetryPolling() {
             activeGame.code = null;
             activeGame.name = 'No Game Running';
             activeGame.exe = null;
+            activeGame.version = '';
             activeGame.isProcessRunning = false;
             activeGame.isTelemetryLive = false;
             telemetryConnected = false;
             previousGameCode = null;
+            currentFuelRange = 0;
 
             if (data && data.justClosed) {
                 showToast('🛑 Game Closed — Tracker entering Standby');
@@ -591,6 +604,7 @@ async function checkGameProcess() {
                 activeGame.code = null;
                 activeGame.name = 'No Game Running';
                 activeGame.exe = null;
+                activeGame.version = '';
                 previousGameCode = null;
                 setTelemetryStatus('STANDBY', false, false, false, 'ETS2');
             }
@@ -657,17 +671,18 @@ function updateActiveGameUI() {
 
     // 4. Cockpit Live Vehicle & Game Banner
     if (cgbBadge && cgbName && cgbStatus && cgbTruck) {
+        const verSuffix = activeGame.version ? ` v${activeGame.version}` : '';
         if (code === 'ATS') {
             cgbBadge.textContent = 'ATS';
             cgbBadge.className = 'cgb-badge ats';
-            cgbName.textContent = 'American Truck Simulator';
+            cgbName.textContent = `American Truck Simulator${verSuffix}`;
             cgbStatus.textContent = isLive
                 ? (isPaused ? '🟡 In Menu / Paused • Live Telemetry' : '🟢 Live Driving • Telemetry Streaming')
                 : '🟡 Game Running • Waiting for SCS Plugin...';
         } else if (code === 'ETS2') {
             cgbBadge.textContent = 'ETS2';
             cgbBadge.className = 'cgb-badge ets2';
-            cgbName.textContent = 'Euro Truck Simulator 2';
+            cgbName.textContent = `Euro Truck Simulator 2${verSuffix}`;
             cgbStatus.textContent = isLive
                 ? (isPaused ? '🟡 In Menu / Paused • Live Telemetry' : '🟢 Live Driving • Telemetry Streaming')
                 : '🟡 Game Running • Waiting for SCS Plugin...';
@@ -807,15 +822,15 @@ function handleLiveTelemetryData(data) {
     let isConnected = false;
     let isPaused = false;
     let gameName = 'ETS2';
+    let gameVersion = '';
     let speedKph = 0;
-    let speedMphVal = 0;
     let speedLimitKph = 90;
-    let speedLimitMphVal = 55;
     let gearVal = 0;
     let rpmVal = 0;
-    let cruiseSpeed = 0;
+    let cruiseSpeedKph = 0;
     let isEngineOn = false;
     let fuelPercent = 75;
+    let fuelRangeKm = 0;
     let truckDmgVal = 0.0;
     let cargoDmgVal = 0.0;
     let hasJobInGame = false;
@@ -838,31 +853,37 @@ function handleLiveTelemetryData(data) {
         const trailers = data.TrailerValues || [];
 
         if (tv.ConstantsValues) {
-            truckBrand = tv.ConstantsValues.Brand || '';
-            truckModel = tv.ConstantsValues.Name || '';
+            truckBrand = tv.ConstantsValues.Brand || tv.ConstantsValues.BrandId || '';
+            truckModel = tv.ConstantsValues.Name || tv.ConstantsValues.Id || '';
             licensePlate = tv.ConstantsValues.LicensePlate || '';
         }
 
         const capFuel = cap.Fuel || 0;
         const fuelAmt = dv.FuelValue?.Amount || 0;
         const fuelRange = dv.FuelValue?.Range || 0;
+        fuelRangeKm = fuelRange > 0 ? fuelRange : 0;
         fuelPercent = capFuel > 0 ? (fuelAmt / capFuel) * 100 : (fuelRange > 0 ? Math.min(100, (fuelRange / 1400) * 100) : 75);
 
         truckDmgVal = ((dmg.Engine || 0) + (dmg.Transmission || 0) + (dmg.Cabin || 0) + (dmg.Chassis || 0) + (dmg.WheelsAvg || 0)) / 5 * 100;
-        cargoDmgVal = (trailers.length > 0 && trailers[0]?.DamageValues) ? (trailers[0].DamageValues.Chassis * 100) : 0;
+        const jobCargoDmg = (jv.CargoValues?.CargoDamage || 0) * 100;
+        const trailerCargoDmg = (trailers.length > 0 && trailers[0]?.DamageValues)
+            ? ((trailers[0].DamageValues.Cargo || trailers[0].DamageValues.Chassis || 0) * 100)
+            : 0;
+        cargoDmgVal = Math.max(jobCargoDmg, trailerCargoDmg);
 
         isConnected = data.SdkActive !== false;
         isPaused = Boolean(data.Paused);
         gameName = String(data.Game || 'ETS2');
+        if (data.GameVersion && (data.GameVersion.Major || data.GameVersion.Minor)) {
+            gameVersion = `${data.GameVersion.Major}.${data.GameVersion.Minor}`;
+        }
         speedKph = dv.Speed?.Kph || 0;
-        speedMphVal = dv.Speed?.Mph || 0;
         speedLimitKph = nv.SpeedLimit?.Kph || 90;
-        speedLimitMphVal = nv.SpeedLimit?.Mph || 55;
         
         isEngineOn = cv.EngineEnabled !== undefined ? Boolean(cv.EngineEnabled) : ((dv.RPM || 0) > 80);
         gearVal = dv.GearDashboards || 0;
         rpmVal = isEngineOn ? Math.max(0, dv.RPM || 0) : 0;
-        cruiseSpeed = (isEngineOn && dv.CruiseControl) ? (dv.CruiseControlSpeed?.Kph || 0) : 0;
+        cruiseSpeedKph = (isEngineOn && dv.CruiseControl) ? (dv.CruiseControlSpeed?.Kph || 0) : 0;
 
         const dest = jv.CityDestination ? jv.CityDestination.trim() : '';
         const src = jv.CitySource ? jv.CitySource.trim() : '';
@@ -872,6 +893,9 @@ function handleLiveTelemetryData(data) {
         if (data.SpecialEventsValues) {
             jobDelivered = Boolean(data.SpecialEventsValues.JobDelivered);
             jobFinished = Boolean(data.SpecialEventsValues.JobFinished);
+            if (data.SpecialEventsValues.JobDelivered || data.SpecialEventsValues.JobCancelled) {
+                hasJobInGame = false;
+            }
         }
 
         jobData = {
@@ -891,16 +915,16 @@ function handleLiveTelemetryData(data) {
         isConnected = Boolean(data.connected);
         isPaused = Boolean(data.paused);
         gameName = data.game || 'ETS2';
+        gameVersion = data.gameVersion || '';
         speedKph = data.speed || 0;
-        speedMphVal = data.speedMph || 0;
         speedLimitKph = data.speedLimit || 90;
-        speedLimitMphVal = data.speedLimitMph || 55;
         
         isEngineOn = data.engineOn !== undefined ? Boolean(data.engineOn) : ((data.rpm || 0) > 80);
         gearVal = data.gear || 0;
         rpmVal = isEngineOn ? Math.max(0, data.rpm || 0) : 0;
-        cruiseSpeed = isEngineOn ? (data.cruiseControl || 0) : 0;
+        cruiseSpeedKph = isEngineOn ? (data.cruiseControl || 0) : 0;
         fuelPercent = data.fuelPct || 75;
+        fuelRangeKm = data.fuelRange || 0;
         truckDmgVal = parseFloat(data.truckDamage || 0.0);
         cargoDmgVal = parseFloat(data.cargoDamage || 0.0);
         hasJobInGame = Boolean(data.hasJob);
@@ -922,16 +946,16 @@ function handleLiveTelemetryData(data) {
         isConnected = Boolean(data.connected !== false && truck.speed !== undefined);
         isPaused = Boolean(data.paused);
         gameName = data.game?.gameName || 'ETS2';
+        gameVersion = data.game?.version || '';
         speedKph = truck.speed || 0;
-        speedMphVal = speedKph * 0.621371;
         speedLimitKph = nav.speedLimit || 90;
-        speedLimitMphVal = speedLimitKph * 0.621371;
         
         isEngineOn = truck.engineOn !== undefined ? Boolean(truck.engineOn) : ((truck.engineRpm || 0) > 80);
         gearVal = truck.gear || 0;
         rpmVal = isEngineOn ? Math.max(0, truck.engineRpm || 0) : 0;
-        cruiseSpeed = isEngineOn ? (truck.cruiseControlSpeed || 0) : 0;
+        cruiseSpeedKph = isEngineOn ? (truck.cruiseControlSpeed || 0) : 0;
         fuelPercent = truck.fuelCapacity > 0 ? ((truck.fuel / truck.fuelCapacity) * 100) : 75;
+        fuelRangeKm = truck.fuelAverageConsumption > 0 ? (truck.fuel / truck.fuelAverageConsumption) : 0;
         truckDmgVal = Math.min(100, ((truck.wearEngine || 0) + (truck.wearTransmission || 0) + (truck.wearChassis || 0)) * 100);
         cargoDmgVal = Math.min(100, (trailer.wear || 0) * 100);
         hasJobInGame = Boolean(job.destinationCity && job.destinationCity.trim() !== '');
@@ -954,13 +978,17 @@ function handleLiveTelemetryData(data) {
     }
 
     if (!isConnected) {
+        activeGame.isTelemetryLive = false;
+        telemetryConnected = false;
+        currentFuelRange = 0;
         setTelemetryStatus('STANDBY', false);
         return;
     }
 
-    const normGame = normalizeGame(gameName) || 'ETS2';
+    const normGame = normalizeGame(gameName) || activeGame.code || 'ETS2';
     activeGame.code = normGame;
     activeGame.name = getGameFullName(normGame);
+    if (gameVersion) activeGame.version = gameVersion;
     activeGame.isTelemetryLive = true;
     activeGame.isProcessRunning = true;
     activeGame.isPaused = isPaused;
@@ -985,15 +1013,15 @@ function handleLiveTelemetryData(data) {
         startDiscordPolling();
     }
 
-    const isMph = driverProfile.unit === 'mph';
+    // Store canonical metric telemetry values (display helpers convert once to MPH when needed)
     const absKph = Math.abs(speedKph || 0);
-    const absMph = Math.abs(speedMphVal || (speedKph || 0) * 0.621371);
-    currentSpeed = Math.round(isMph ? absMph : absKph);
-    currentLimit = Math.abs(Math.round(isMph ? (speedLimitMphVal || speedLimitKph * 0.621371) : speedLimitKph));
+    currentSpeed = Math.round(absKph * 10) / 10;
+    currentLimit = Math.abs(Math.round(speedLimitKph || 0));
     currentGear = formatGear(gearVal);
-    currentCruise = Math.round(cruiseSpeed);
+    currentCruise = Math.round(cruiseSpeedKph || 0);
     currentRpm = Math.round(rpmVal);
     currentFuel = Math.round(fuelPercent);
+    currentFuelRange = Math.max(0, Math.round(fuelRangeKm || 0));
     currentTruckDmg = truckDmgVal.toFixed(1);
     currentCargoDmg = cargoDmgVal.toFixed(1);
 
@@ -1343,6 +1371,8 @@ function renderActiveJob() {
 function updateCockpitDisplays() {
     updateSpeedometer();
 
+    const isMph = driverProfile.unit === 'mph';
+
     // Dynamics
     const gearEl = document.getElementById('telemGear');
     if (gearEl) gearEl.textContent = currentGear || 'N';
@@ -1350,7 +1380,8 @@ function updateCockpitDisplays() {
     const cruiseEl = document.getElementById('telemCruise');
     if (cruiseEl) {
         if (currentCruise > 0) {
-            cruiseEl.textContent = currentCruise;
+            const displayCruise = isMph ? Math.round(currentCruise * 0.621371) : Math.round(currentCruise);
+            cruiseEl.textContent = displayCruise;
             cruiseEl.classList.add('active');
             cruiseEl.classList.remove('off');
         } else {
@@ -1376,7 +1407,11 @@ function updateCockpitDisplays() {
     // Fuel
     document.getElementById('telemFuel').textContent = `${Math.round(currentFuel)}%`;
     document.getElementById('barFuel').style.width = `${Math.round(currentFuel)}%`;
-    document.getElementById('telemFuelRange').textContent = `~${Math.round(currentFuel * 16)} km range`;
+    const rangeKm = currentFuelRange > 0 ? currentFuelRange : Math.round(currentFuel * 16);
+    const rangeDisplay = isMph
+        ? `~${Math.round(rangeKm * 0.621371).toLocaleString()} mi range`
+        : `~${rangeKm.toLocaleString()} km range`;
+    document.getElementById('telemFuelRange').textContent = rangeDisplay;
 
     // Clean Run Rating
     const totalDmg = parseFloat(currentTruckDmg) + parseFloat(currentCargoDmg);
@@ -1418,7 +1453,7 @@ function updateSpeedAnimationLoop(timestamp) {
         animatedSpeed += (targetSpeed - animatedSpeed) * lerpFactor;
     }
 
-    const displaySpeed = Math.round(animatedSpeed);
+    const displaySpeed = Math.round(isMph ? animatedSpeed * 0.621371 : animatedSpeed);
     const displayLimit = Math.abs(isMph ? Math.round(currentLimit * 0.621371) : currentLimit);
     const unitLabel = isMph ? 'MPH' : 'KM/H';
 
@@ -1575,9 +1610,13 @@ function updateCompactHUD() {
         }
     }
 
+    const isMph = driverProfile.unit === 'mph';
+    const compactCruise = currentCruise > 0
+        ? (isMph ? Math.round(currentCruise * 0.621371) : Math.round(currentCruise))
+        : 'OFF';
     document.getElementById('compactDmgTruck').textContent = `🚛 ${currentTruckDmg}%`;
     document.getElementById('compactDmgCargo').textContent = `📦 ${currentCargoDmg}%`;
-    document.getElementById('compactGearCC').textContent = `GEAR: ${currentGear} • CC: ${currentCruise || 'OFF'}`;
+    document.getElementById('compactGearCC').textContent = `GEAR: ${currentGear} • CC: ${compactCruise}`;
 }
 
 // =======================================================
@@ -2678,18 +2717,6 @@ function setupServerControls() {
             renderServersList();
         });
     });
-
-    // Copy Hub / Website Link button
-    const btnCopyHubLink = document.getElementById('btnCopyHubLink');
-    if (btnCopyHubLink) {
-        btnCopyHubLink.addEventListener('click', () => {
-            const btnOpenHub = document.getElementById('btnOpenHub');
-            const targetUrl = (btnOpenHub && btnOpenHub.href) ? btnOpenHub.href : 'https://hub.plvtc.com/';
-            navigator.clipboard.writeText(targetUrl).then(() => {
-                showToast(`Copied URL (${targetUrl})!`);
-            });
-        });
-    }
 }
 
 function startServersPolling() {
@@ -3155,7 +3182,7 @@ function buildDiscordActivity() {
 
         let stateParts = [`${activeJob.cargo || 'Cargo'} • ${pct}% • ${distRemainingFormatted} left (~${est.durationFormatted})`];
         if (discordShowSpeed && telemetryConnected && currentSpeed > 0) {
-            const spd = isMph ? Math.round(currentSpeed * 0.621371) : currentSpeed;
+            const spd = isMph ? Math.round(currentSpeed * 0.621371) : Math.round(currentSpeed);
             const unit = isMph ? 'mph' : 'km/h';
             stateParts.push(`${spd} ${unit}`);
         }
@@ -3163,7 +3190,7 @@ function buildDiscordActivity() {
     } else if (telemetryConnected && currentSpeed > 0) {
         details = `🎮 Free Driving in ${game}`;
         const isMph = driverProfile.unit === 'mph';
-        const spd = isMph ? Math.round(currentSpeed * 0.621371) : currentSpeed;
+        const spd = isMph ? Math.round(currentSpeed * 0.621371) : Math.round(currentSpeed);
         const unit = isMph ? 'mph' : 'km/h';
         state = discordShowSpeed ? `${spd} ${unit} • TruckersMP` : 'TruckersMP';
     } else {
@@ -3244,7 +3271,7 @@ function updateDiscordPreview() {
             const pct = Math.min(100, Math.round(((activeJob.drivenDistance || 0) / (activeJob.distance || 1)) * 100));
             let parts = [`${activeJob.cargo || 'Cargo'} • ${pct}% • ${distRemainingFormatted} (${est.durationFormatted})`];
             if (discordShowSpeed && telemetryConnected && currentSpeed > 0) {
-                const spd = isMph ? Math.round(currentSpeed * 0.621371) : currentSpeed;
+                const spd = isMph ? Math.round(currentSpeed * 0.621371) : Math.round(currentSpeed);
                 const unit = isMph ? 'mph' : 'km/h';
                 parts.push(`${spd} ${unit}`);
             }
@@ -3299,7 +3326,7 @@ function updateDiscordPreview() {
 function setupAutoUpdater() {
     let isUpdateDownloaded = false;
     let manualCheckTriggered = false;
-    let currentAppVer = '1.1.0';
+    let currentAppVer = '1.1.6';
 
     // Retrieve current app version
     ipcRenderer.invoke('get-app-version').then((ver) => {
