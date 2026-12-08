@@ -54,32 +54,28 @@ if (filesToUpload.length === 0) {
 }
 
 // 3. Compose Release Notes
-const releaseNotes = `## 🚛 Tracker v${version} — Release Notes
+const releaseNotes = `## 🚛 Tracker v${version}
 
-### 🌟 New Features & Fixes in v${version}:
-- 🎮 **Smart Game-Only Overlay & Tray Mode**:
-  - Always starts silently in the system tray (even when launched manually) and opens **once** when **ETS2** or **ATS** launches without stealing fullscreen focus.
-  - Hiding or closing the overlay keeps it tucked away in the tray for the rest of that game session, and exiting the game automatically hides Tracker back to standby.
-  - Fixed Windows process detection so both \`eurotrucks2.exe\` and \`amtrucks.exe\` are reliably detected.
-- 🚚 **ETS2 & ATS 1.62+ Telemetry Bridge & Compatibility**:
-  - Updated native C# MMF bridge (\`port 3737\`) with live \`engineOn\` / \`electricOn\` detection, accurate cargo damage reporting, game/SDK version metadata, live fuel range, MPH cruise control, and automatic parent-PID cleanup.
-  - Fixed MPH unit double-conversion across cockpit speed limit, cruise control, compact HUD, ETA, and Discord Rich Presence.
-  - Expanded ATS & ETS2 city autocomplete datalists for the latest map DLCs.
-- 🛠️ **Stability & Updater Fixes**:
-  - Fixed system tray "Check for Updates..." and update-ready menu refresh errors, updated repository metadata (\`surakshan08/tracker\`), and reduced idle standby polling overhead.
-- 🚚 **Live Dispatched Job Tracking & Logbook**:
-  - Full support for tracking in-game and manually dispatched jobs across **🇪🇺 ETS2** and **🇺🇸 ATS** with odometer progress, multi-game logbook filtering, currency formatting (\`€\` / \`$\`), and formatted Discord receipts.
-- 💬 **Discord Rich Presence & 60+ FPS Cockpit Gauges**:
-  - Live Discord Rich Presence showing active game, route, cargo progress, speed, and elapsed time.
+A major quality-of-life update bringing multi-network live servers, ETS2 & ATS 1.62+ compatibility, smart tray-only game launching, and an improved update popup.
+
+### ✨ What's New
+- **Multi-Network Live Servers**: Track live player counts, capacities, and server features across **TruckersMP**, **TrucklineMP**, and **HaulMP** right from the Servers tab with quick network and game filters.
+- **Game-Only Overlay & Smart Tray Mode**: Tracker now launches quietly in the system tray and opens **once** automatically when **ETS2** or **ATS** starts (without stealing fullscreen focus), hiding back to the tray when you close the game.
+- **Instant Update Popups & Clean Release Notes**: New updates now pop up automatically even when Tracker is minimized to the tray, with cleanly formatted release notes.
+
+### 🛠️ ETS2 & ATS 1.62+ Compatibility & Fixes
+- **Upgraded Native Telemetry Bridge**: Added live \`engineOn\` and \`electricOn\` states, accurate cargo damage tracking, real telemetry fuel range, game/SDK version reporting, and automatic background cleanup.
+- **Accurate MPH & Metric Units**: Fixed double MPH conversion across speed limits, cruise control, compact HUD, ETA estimates, and Discord Rich Presence.
+- **Reliable Game Detection**: Fixed Windows process detection for \`eurotrucks2.exe\` and \`amtrucks.exe\`, expanded ATS/ETS2 DLC city autocomplete, and resolved tray auto-updater errors.
 
 ---
 
-### 📥 Download Options:
-1. **Setup Installer** (\`Tracker-Setup-${version}.exe\`): Recommended for automatic desktop shortcut, start menu entry, and seamless auto-updates.
-2. **Standalone Portable** (\`Tracker-Portable.exe\`): No installation required — run instantly on any Windows PC.
-3. **ZIP Archive** (\`Tracker-${version}-win.zip\`): Portable extracted folder.
+### 📥 Download Options
+- **Setup Installer** (\`Tracker-Setup-${version}.exe\`): Recommended — creates shortcuts and enables seamless automatic updates.
+- **Standalone Portable** (\`Tracker-Portable.exe\`): Run directly on any Windows PC with no installation required.
+- **ZIP Archive** (\`Tracker-${version}-win.zip\`): Portable extracted folder.
 
-Developed by **Sukku** (GitHub: [@surakshan08](https://github.com/surakshan08))
+Developed by **Sukku** ([@surakshan08](https://github.com/surakshan08))
 `;
 
 const notesFile = path.join(distDir, 'release_notes.tmp.md');

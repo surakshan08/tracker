@@ -156,11 +156,27 @@ autoUpdater.logger = {
 
 let updateCheckInProgress = false;
 let downloadedUpdateInfo = null;
+let pendingUpdatePopup = null;
 
 function sendToWindow(channel, data) {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send(channel, data);
   }
+}
+
+function showWindowForUpdate() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) {
+    mainWindow.restore();
+  }
+  if (lastGameStatus.running) {
+    // Show on top of fullscreen game without forcing a minimize/alt-tab
+    mainWindow.showInactive();
+  } else {
+    mainWindow.show();
+    mainWindow.focus();
+  }
+  mainWindow.setAlwaysOnTop(true, 'screen-saver', 1);
 }
 
 autoUpdater.on('checking-for-update', () => {
@@ -172,13 +188,16 @@ autoUpdater.on('checking-for-update', () => {
 autoUpdater.on('update-available', (info) => {
   updateCheckInProgress = false;
   console.log('[AutoUpdater] Update available on GitHub:', info.version);
-  sendToWindow('update-available', {
+  const payload = {
     version: info.version,
     releaseDate: info.releaseDate,
     releaseNotes: info.releaseNotes,
     currentVersion: app.getVersion()
-  });
-  if (tray) {
+  };
+  pendingUpdatePopup = { channel: 'update-available', payload };
+  sendToWindow('update-available', payload);
+  showWindowForUpdate();
+  if (tray && !tray.isDestroyed()) {
     tray.setToolTip(`Tracker (Downloading Update v${info.version}...)`);
   }
 });
@@ -204,11 +223,15 @@ autoUpdater.on('download-progress', (progressObj) => {
 autoUpdater.on('update-downloaded', (info) => {
   downloadedUpdateInfo = info;
   console.log('[AutoUpdater] Update downloaded successfully:', info.version);
-  sendToWindow('update-downloaded', {
+  const payload = {
     version: info.version,
-    releaseNotes: info.releaseNotes
-  });
-  if (tray) {
+    releaseNotes: info.releaseNotes,
+    currentVersion: app.getVersion()
+  };
+  pendingUpdatePopup = { channel: 'update-downloaded', payload };
+  sendToWindow('update-downloaded', payload);
+  showWindowForUpdate();
+  if (tray && !tray.isDestroyed()) {
     tray.setToolTip(`Tracker (Update v${info.version} Ready to Install)`);
     updateTrayMenu();
   }
@@ -272,11 +295,14 @@ async function triggerAutoUpdateCheck() {
               }
 
               console.log('[AutoUpdater] Successfully pulled latest updates from GitHub!');
-              sendToWindow('git-update-applied', {
+              const payload = {
                 commit: remoteHead.substring(0, 7),
                 message: notes,
                 version: app.getVersion()
-              });
+              };
+              pendingUpdatePopup = { channel: 'git-update-applied', payload };
+              sendToWindow('git-update-applied', payload);
+              showWindowForUpdate();
             });
           });
         } else {
@@ -753,13 +779,17 @@ function createWindow() {
     }
   );
 
-  // Sync current game status once renderer finishes loading
+  // Sync current game status and any pending update popup once renderer finishes loading
   mainWindow.webContents.on('did-finish-load', () => {
     if (lastGameStatus.running) {
       sendToWindow('game-status-changed', {
         ...lastGameStatus,
         justLaunched: false
       });
+    }
+    if (pendingUpdatePopup) {
+      sendToWindow(pendingUpdatePopup.channel, pendingUpdatePopup.payload);
+      showWindowForUpdate();
     }
   });
 
@@ -1245,6 +1275,199 @@ ipcMain.handle(
 );
 
 // ============================================================
+// MULTI-NETWORK SERVERS API (TRUCKERSMP, TRUCKLINEMP, HAULMP)
+// ============================================================
+
+async function fetchJsonWithTimeout(url, timeoutMs = 7000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        'User-Agent': `Tracker/${app.getVersion()} (Developer: Sukku; Multi-Network Overlay)`,
+        'Accept': 'application/json'
+      }
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status} ${res.statusText}`);
+    }
+    return await res.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+ipcMain.handle('fetch-all-servers', async () => {
+  const [tmpRes, tlmpRes, hmpServersRes, hmpStatusRes] = await Promise.allSettled([
+    fetchJsonWithTimeout('https://api.truckersmp.com/v2/servers', 7000),
+    fetchJsonWithTimeout('https://api.trucklinemp.com/game/servers', 7000),
+    fetchJsonWithTimeout('https://map.haulmp.com/api/servers', 7000),
+    fetchJsonWithTimeout('https://haulmp.com/api/status', 5000)
+  ]);
+
+  const servers = [];
+  const sources = {
+    truckersmp: { ok: false, count: 0, error: null },
+    trucklinemp: { ok: false, count: 0, error: null },
+    haulmp: { ok: false, count: 0, error: null }
+  };
+
+  // 1. TruckersMP
+  if (tmpRes.status === 'fulfilled' && tmpRes.value && Array.isArray(tmpRes.value.response)) {
+    const list = tmpRes.value.response;
+    for (const sv of list) {
+      servers.push({
+        id: `tmp_${sv.id}`,
+        network: 'truckersmp',
+        networkLabel: 'TruckersMP',
+        networkShort: 'TMP',
+        game: (sv.game || 'ETS2').toUpperCase(),
+        name: sv.name || sv.shortname || 'Server',
+        online: Boolean(sv.online),
+        players: Number(sv.players || 0),
+        maxplayers: Number(sv.maxplayers || 0),
+        queue: Number(sv.queue || 0),
+        speedlimiter: sv.speedlimiter,
+        collisions: typeof sv.collisions === 'boolean' ? sv.collisions : null,
+        promods: Boolean(sv.promods),
+        carsforplayers: Boolean(sv.carsforplayers),
+        afkenabled: Boolean(sv.afkenabled),
+        traffic: false,
+        event: Boolean(sv.event),
+        syncEnvironment: false,
+        tickRate: null,
+        region: '',
+        protocol: null
+      });
+    }
+    sources.truckersmp = { ok: true, count: list.length, error: null };
+  } else {
+    sources.truckersmp.error = tmpRes.status === 'rejected' ? tmpRes.reason?.message : 'Invalid response';
+  }
+
+  // 2. TrucklineMP
+  if (tlmpRes.status === 'fulfilled' && tlmpRes.value) {
+    const raw = Array.isArray(tlmpRes.value)
+      ? tlmpRes.value
+      : (Array.isArray(tlmpRes.value.servers) ? tlmpRes.value.servers : (Array.isArray(tlmpRes.value.items) ? tlmpRes.value.items : []));
+    const visible = raw.filter(sv => !sv.hidden && !sv.staff_only);
+    for (const sv of visible) {
+      const playersObj = sv.players && typeof sv.players === 'object' ? sv.players : null;
+      const currentPlayers = playersObj ? Number(playersObj.current || 0) : Number(sv.players || 0);
+      const maxPlayers = playersObj ? Number(playersObj.limit || 0) : Number(sv.maxPlayers || sv.limit || 0);
+      const isOnline = typeof sv.online === 'boolean'
+        ? sv.online
+        : String(sv.status || '').toLowerCase() === 'online';
+      const settings = sv.settings || {};
+      const svName = sv.name || 'TrucklineMP Server';
+
+      servers.push({
+        id: `tlmp_${sv.id || svName}`,
+        network: 'trucklinemp',
+        networkLabel: 'TrucklineMP',
+        networkShort: 'TLMP',
+        game: (sv.game || 'ETS2').toUpperCase(),
+        name: svName,
+        online: isOnline,
+        players: currentPlayers,
+        maxplayers: maxPlayers,
+        queue: Number(sv.queue || 0),
+        speedlimiter: null,
+        collisions: typeof settings.collisions === 'boolean' ? settings.collisions : null,
+        promods: Boolean(sv.promods || /promods/i.test(svName)),
+        carsforplayers: false,
+        afkenabled: false,
+        traffic: /traffic/i.test(svName),
+        event: Boolean(sv.event),
+        syncEnvironment: Boolean(settings.sync_environment),
+        tickRate: settings.tick_rate ? Number(settings.tick_rate) : null,
+        region: sv.country ? `${sv.region || ''} (${sv.country})`.trim() : (sv.region || ''),
+        protocol: null
+      });
+    }
+    sources.trucklinemp = { ok: true, count: visible.length, error: null };
+  } else {
+    sources.trucklinemp.error = tlmpRes.status === 'rejected' ? tlmpRes.reason?.message : 'Invalid response';
+  }
+
+  // 3. HaulMP
+  const hmpStatus = hmpStatusRes.status === 'fulfilled' ? hmpStatusRes.value : null;
+  const hmpDefaultMax = Number(hmpStatus?.maxPlayers || 4000);
+  const hmpProtocol = hmpStatus?.protocol ? Number(hmpStatus.protocol) : null;
+
+  if (hmpServersRes.status === 'fulfilled' && Array.isArray(hmpServersRes.value)) {
+    const list = hmpServersRes.value;
+    for (const sv of list) {
+      const svId = String(sv.id || '');
+      const svName = sv.name || svId || 'HaulMP Server';
+      const isTraffic = /traffic/i.test(`${svId} ${svName}`);
+      const isEvent = /event/i.test(`${svId} ${svName}`);
+      const isAts = /ats|america/i.test(`${svId} ${svName}`);
+
+      servers.push({
+        id: `hmp_${svId || svName}`,
+        network: 'haulmp',
+        networkLabel: 'HaulMP',
+        networkShort: 'HMP',
+        game: isAts ? 'ATS' : 'ETS2',
+        name: svName,
+        online: Boolean(sv.online),
+        players: Number(sv.players || 0),
+        maxplayers: Number(sv.maxPlayers || sv.maxplayers || hmpDefaultMax),
+        queue: Number(sv.queue || 0),
+        speedlimiter: null,
+        collisions: null,
+        promods: /promods/i.test(svName),
+        carsforplayers: false,
+        afkenabled: false,
+        traffic: isTraffic,
+        event: isEvent,
+        syncEnvironment: false,
+        tickRate: null,
+        region: '',
+        protocol: hmpProtocol
+      });
+    }
+    sources.haulmp = { ok: true, count: list.length, error: null };
+  } else if (hmpStatus && typeof hmpStatus.online === 'boolean') {
+    // Fallback to main HaulMP status endpoint if map server list is unavailable
+    servers.push({
+      id: 'hmp_main',
+      network: 'haulmp',
+      networkLabel: 'HaulMP',
+      networkShort: 'HMP',
+      game: 'ETS2',
+      name: 'Europe 1',
+      online: Boolean(hmpStatus.online),
+      players: Number(hmpStatus.players || 0),
+      maxplayers: hmpDefaultMax,
+      queue: 0,
+      speedlimiter: null,
+      collisions: null,
+      promods: false,
+      carsforplayers: false,
+      afkenabled: false,
+      traffic: false,
+      event: false,
+      syncEnvironment: false,
+      tickRate: null,
+      region: '',
+      protocol: hmpProtocol
+    });
+    sources.haulmp = { ok: true, count: 1, error: null };
+  } else {
+    sources.haulmp.error = hmpServersRes.status === 'rejected' ? hmpServersRes.reason?.message : 'Invalid response';
+  }
+
+  return {
+    success: sources.truckersmp.ok || sources.trucklinemp.ok || sources.haulmp.ok,
+    servers,
+    sources
+  };
+});
+
+// ============================================================
 // IPC — DISCORD RICH PRESENCE
 // ============================================================
 
@@ -1565,12 +1788,12 @@ app.whenReady().then(() => {
     });
   }, 8000);
 
-  // Automatically check every 2 hours while the app is running
+  // Automatically check every 30 minutes while the app is running
   setInterval(() => {
     triggerAutoUpdateCheck().catch((err) => {
       console.log('[AutoUpdater] Periodic check notice:', err.message);
     });
-  }, 2 * 60 * 60 * 1000);
+  }, 30 * 60 * 1000);
 });
 
 // ============================================================

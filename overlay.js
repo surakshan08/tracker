@@ -2694,10 +2694,31 @@ async function loadVTCData(customVtcId = undefined) {
 }
 
 let serversData = [];
-let currentServerFilter = 'all';
+let currentNetworkFilter = 'all'; // 'all' | 'truckersmp' | 'trucklinemp' | 'haulmp'
+let currentServerFilter = 'all';  // 'all' | 'ETS2' | 'ATS'
 let lastServerUpdateTime = null;
 let serverRelativeTimer = null;
 let serverPollInterval = null;
+
+const NETWORK_META = {
+    all: { label: 'All Networks', short: 'ALL', url: 'https://truckersmp.com/status', urlLabel: 'truckersmp.com/status' },
+    truckersmp: { label: 'TruckersMP', short: 'TMP', url: 'https://truckersmp.com/status', urlLabel: 'truckersmp.com/status' },
+    trucklinemp: { label: 'TrucklineMP', short: 'TLMP', url: 'https://trucklinemp.com', urlLabel: 'trucklinemp.com' },
+    haulmp: { label: 'HaulMP', short: 'HMP', url: 'https://map.haulmp.com', urlLabel: 'map.haulmp.com' }
+};
+
+function updateServerStatusLink() {
+    const linkEl = document.getElementById('btnServerStatusLink');
+    const textEl = document.getElementById('serverStatusLinkText');
+    const meta = NETWORK_META[currentNetworkFilter] || NETWORK_META.all;
+    if (linkEl) {
+        linkEl.href = meta.url;
+        linkEl.title = `Open ${meta.urlLabel} in browser`;
+    }
+    if (textEl) {
+        textEl.textContent = meta.urlLabel;
+    }
+}
 
 function setupServerControls() {
     // Refresh button
@@ -2708,7 +2729,19 @@ function setupServerControls() {
         });
     }
 
-    // Filter pills
+    // Network filter pills (All / TruckersMP / TrucklineMP / HaulMP)
+    document.querySelectorAll('.server-network-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+            document.querySelectorAll('.server-network-btn').forEach(b => b.classList.remove('active'));
+            btn.classList.add('active');
+            currentNetworkFilter = btn.dataset.network || 'all';
+            updateServerStatusLink();
+            updateServerStatsAndCounts();
+            renderServersList();
+        });
+    });
+
+    // Game filter pills (All / ETS2 / ATS)
     document.querySelectorAll('.server-filter-btn').forEach(btn => {
         btn.addEventListener('click', () => {
             document.querySelectorAll('.server-filter-btn').forEach(b => b.classList.remove('active'));
@@ -2717,11 +2750,13 @@ function setupServerControls() {
             renderServersList();
         });
     });
+
+    updateServerStatusLink();
 }
 
 function startServersPolling() {
     if (serverPollInterval) clearInterval(serverPollInterval);
-    // Poll TruckersMP servers every 25 seconds for live status
+    // Poll TruckersMP, TrucklineMP & HaulMP servers every 25 seconds for live status
     serverPollInterval = setInterval(() => {
         loadServersData(false);
     }, 25000);
@@ -2744,61 +2779,115 @@ function updateServerRelativeTime() {
     }
 }
 
+function updateServerStatsAndCounts() {
+    // Network tab counts (always computed across all loaded servers)
+    const tmpCount = serversData.filter(s => (s.network || 'truckersmp') === 'truckersmp').length;
+    const tlmpCount = serversData.filter(s => s.network === 'trucklinemp').length;
+    const hmpCount = serversData.filter(s => s.network === 'haulmp').length;
+    setText('countNetAll', serversData.length);
+    setText('countNetTMP', tmpCount);
+    setText('countNetTLMP', tlmpCount);
+    setText('countNetHMP', hmpCount);
+
+    // Scoped list for currently selected network
+    const scoped = currentNetworkFilter === 'all'
+        ? serversData
+        : serversData.filter(s => (s.network || 'truckersmp') === currentNetworkFilter);
+
+    const totalOnline = scoped.reduce((acc, s) => acc + (s.players || 0), 0);
+    const ets2Players = scoped.filter(s => (s.game || '').toUpperCase() === 'ETS2').reduce((acc, s) => acc + (s.players || 0), 0);
+    const atsPlayers = scoped.filter(s => (s.game || '').toUpperCase() === 'ATS').reduce((acc, s) => acc + (s.players || 0), 0);
+    const onlineCount = scoped.filter(s => s.online).length;
+
+    setText('totalPlayers', totalOnline.toLocaleString());
+    setText('ets2Players', ets2Players.toLocaleString());
+    setText('atsPlayers', atsPlayers.toLocaleString());
+    setText('totalServers', `${onlineCount} Live`);
+
+    // Keep VTC tab online counter updated with TruckersMP players (or total if TMP unavailable)
+    const tmpTotalOnline = serversData
+        .filter(s => (s.network || 'truckersmp') === 'truckersmp')
+        .reduce((acc, s) => acc + (s.players || 0), 0);
+    setText('statOnline', (tmpTotalOnline || totalOnline).toLocaleString());
+
+    // Update game filter counts for the selected network
+    const ets2Count = scoped.filter(s => (s.game || '').toUpperCase() === 'ETS2').length;
+    const atsCount = scoped.filter(s => (s.game || '').toUpperCase() === 'ATS').length;
+    setText('countAllServers', scoped.length);
+    setText('countETS2Servers', ets2Count);
+    setText('countATSServers', atsCount);
+}
+
+async function fetchAllServersCombined() {
+    if (typeof ipcRenderer !== 'undefined' && ipcRenderer.invoke) {
+        const res = await ipcRenderer.invoke('fetch-all-servers');
+        if (res && Array.isArray(res.servers) && res.servers.length > 0) {
+            return res;
+        }
+    }
+
+    // Fallback to TruckersMP direct fetch if IPC is unavailable
+    const data = await fetchTruckersMP('servers');
+    const list = (data && data.response) ? data.response : [];
+    return {
+        success: list.length > 0,
+        servers: list.map(sv => ({
+            ...sv,
+            network: 'truckersmp',
+            networkLabel: 'TruckersMP',
+            networkShort: 'TMP'
+        })),
+        sources: { truckersmp: { ok: list.length > 0, count: list.length } }
+    };
+}
+
 async function loadServersData(isManual = false) {
     const refreshBtn = document.getElementById('btnRefreshServers');
     if (isManual && refreshBtn) {
         refreshBtn.style.opacity = '0.5';
-        showToast('Refreshing TruckersMP live servers...');
+        showToast('Refreshing TruckersMP, TrucklineMP & HaulMP servers...');
     }
 
     try {
-        const data = await fetchTruckersMP('servers');
-        serversData = (data && data.response) ? data.response : [];
-        if (serversData.length > 0) {
-            try {
-                localStorage.setItem('tracker_servers_cache', JSON.stringify({
-                    timestamp: Date.now(),
-                    servers: serversData
-                }));
-            } catch {}
+        const result = await fetchAllServersCombined();
+        const loadedServers = (result && Array.isArray(result.servers)) ? result.servers : [];
+        if (loadedServers.length === 0) {
+            throw new Error('No servers returned from any network');
         }
+
+        serversData = loadedServers;
+        try {
+            localStorage.setItem('tracker_servers_cache_v2', JSON.stringify({
+                timestamp: Date.now(),
+                servers: serversData
+            }));
+        } catch {}
         lastServerUpdateTime = Date.now();
 
-        // Calculate aggregate live statistics
-        const totalOnline = serversData.reduce((acc, s) => acc + (s.players || 0), 0);
-        const ets2Players = serversData.filter(s => (s.game || '').toUpperCase() === 'ETS2').reduce((acc, s) => acc + (s.players || 0), 0);
-        const atsPlayers = serversData.filter(s => (s.game || '').toUpperCase() === 'ATS').reduce((acc, s) => acc + (s.players || 0), 0);
-        const onlineCount = serversData.filter(s => s.online).length;
-
-        setText('totalPlayers', totalOnline.toLocaleString());
-        setText('ets2Players', ets2Players.toLocaleString());
-        setText('atsPlayers', atsPlayers.toLocaleString());
-        setText('totalServers', `${onlineCount} Live`);
-        setText('statOnline', totalOnline.toLocaleString());
-
-        // Update counts on filter tabs
-        const ets2Count = serversData.filter(s => (s.game || '').toUpperCase() === 'ETS2').length;
-        const atsCount = serversData.filter(s => (s.game || '').toUpperCase() === 'ATS').length;
-        setText('countAllServers', serversData.length);
-        setText('countETS2Servers', ets2Count);
-        setText('countATSServers', atsCount);
-
+        updateServerStatsAndCounts();
         updateServerRelativeTime();
         renderServersList();
 
         if (isManual) {
-            showToast(`🟢 TruckersMP: ${totalOnline.toLocaleString()} drivers online!`);
+            const totalAll = serversData.reduce((acc, s) => acc + (s.players || 0), 0);
+            showToast(`🟢 ${totalAll.toLocaleString()} drivers online across ${serversData.length} servers!`);
         }
     } catch (err) {
         console.warn('Servers fetch failed:', err);
         // Attempt to load from cache if available
         try {
-            const cached = localStorage.getItem('tracker_servers_cache');
+            const cached = localStorage.getItem('tracker_servers_cache_v2') || localStorage.getItem('tracker_servers_cache');
             if (cached && serversData.length === 0) {
                 const parsed = JSON.parse(cached);
                 if (parsed && parsed.servers && parsed.servers.length > 0) {
-                    serversData = parsed.servers;
+                    serversData = parsed.servers.map(sv => ({
+                        network: 'truckersmp',
+                        networkLabel: 'TruckersMP',
+                        networkShort: 'TMP',
+                        ...sv
+                    }));
                     lastServerUpdateTime = parsed.timestamp;
+                    updateServerStatsAndCounts();
                     renderServersList();
                     const el = document.getElementById('serversLastUpdated');
                     if (el) el.textContent = 'Loaded from cache (offline)';
@@ -2819,45 +2908,100 @@ function renderServersList() {
     if (!list) return;
 
     let filtered = serversData;
+    if (currentNetworkFilter !== 'all') {
+        filtered = filtered.filter(s => (s.network || 'truckersmp') === currentNetworkFilter);
+    }
     if (currentServerFilter !== 'all') {
-        filtered = serversData.filter(s => (s.game || '').toUpperCase() === currentServerFilter.toUpperCase());
+        filtered = filtered.filter(s => (s.game || '').toUpperCase() === currentServerFilter.toUpperCase());
     }
 
-    // Sort by players descending
-    filtered = [...filtered].sort((a, b) => (b.players || 0) - (a.players || 0));
+    // Sort online servers first, then by players descending
+    filtered = [...filtered].sort((a, b) => {
+        if (Boolean(b.online) !== Boolean(a.online)) {
+            return Number(Boolean(b.online)) - Number(Boolean(a.online));
+        }
+        return (b.players || 0) - (a.players || 0);
+    });
 
     if (filtered.length === 0) {
-        list.innerHTML = `<div style="text-align: center; padding: 24px; color: var(--text-muted); font-size: 11px;">No ${escapeHtml(currentServerFilter)} servers found.</div>`;
+        const netName = (NETWORK_META[currentNetworkFilter] || NETWORK_META.all).label;
+        const gameLabel = currentServerFilter === 'all' ? '' : `${currentServerFilter} `;
+        list.innerHTML = `<div style="text-align: center; padding: 24px; color: var(--text-muted); font-size: 11px;">No ${escapeHtml(gameLabel)}servers found for ${escapeHtml(netName)}.</div>`;
         return;
     }
 
     list.innerHTML = filtered.map(sv => {
+        const network = sv.network || 'truckersmp';
+        const netShort = sv.networkShort || (NETWORK_META[network]?.short || 'TMP');
+        const netLabel = sv.networkLabel || (NETWORK_META[network]?.label || 'TruckersMP');
         const game = (sv.game || 'ETS2').toUpperCase();
         const gameClass = game === 'ATS' ? 'ats' : 'ets2';
-        const pct = sv.maxplayers ? Math.min(100, Math.round((sv.players / sv.maxplayers) * 100)) : 0;
+        const maxPlayers = Number(sv.maxplayers || 0);
+        const players = Number(sv.players || 0);
+        const pct = maxPlayers > 0 ? Math.min(100, Math.round((players / maxPlayers) * 100)) : 0;
         const barClass = pct > 85 ? 'bar-red' : pct > 50 ? 'bar-yellow' : 'bar-green';
 
-        // Features pills
-        const limiterTag = sv.speedlimiter === 1
-            ? `<span class="server-tag-chip">⚡ 110 km/h Limiter</span>`
-            : `<span class="server-tag-chip active-feature">🚀 No Speed Limiter</span>`;
-        
-        const collisionTag = sv.collisions
-            ? `<span class="server-tag-chip">💥 Collisions On</span>`
-            : `<span class="server-tag-chip">👻 Ghost Mode</span>`;
+        // Build network-aware feature chips
+        const chips = [];
+        if (sv.speedlimiter === 1) {
+            chips.push(`<span class="server-tag-chip">⚡ 110 km/h Limiter</span>`);
+        } else if (sv.speedlimiter === 0) {
+            chips.push(`<span class="server-tag-chip active-feature">🚀 No Speed Limiter</span>`);
+        }
 
-        const promodsTag = sv.promods ? `<span class="server-tag-chip active-feature">🗺️ ProMods Map</span>` : '';
-        const carsTag = sv.carsforplayers ? `<span class="server-tag-chip">🚗 Scout Cars</span>` : '';
-        const afkTag = sv.afkenabled ? `<span class="server-tag-chip">💤 AFK Kick</span>` : '';
+        if (sv.collisions === true) {
+            chips.push(`<span class="server-tag-chip">💥 Collisions On</span>`);
+        } else if (sv.collisions === false) {
+            chips.push(`<span class="server-tag-chip">👻 No Collisions</span>`);
+        }
 
-        const queueHtml = sv.queue > 0
-            ? `<span class="server-queue-tag has-queue">⏳ Queue: ${sv.queue}</span>`
-            : `<span class="server-queue-tag">No Queue</span>`;
+        if (sv.traffic) {
+            chips.push(`<span class="server-tag-chip active-feature">🚦 AI Traffic</span>`);
+        }
+        if (sv.promods) {
+            chips.push(`<span class="server-tag-chip active-feature">🗺️ ProMods Map</span>`);
+        }
+        if (sv.event) {
+            chips.push(`<span class="server-tag-chip active-feature">🎪 Event Server</span>`);
+        }
+        if (sv.carsforplayers) {
+            chips.push(`<span class="server-tag-chip">🚗 Scout Cars</span>`);
+        }
+        if (sv.afkenabled) {
+            chips.push(`<span class="server-tag-chip">💤 AFK Kick</span>`);
+        }
+        if (sv.syncEnvironment) {
+            chips.push(`<span class="server-tag-chip">🌦️ Env Sync</span>`);
+        }
+        if (sv.tickRate) {
+            chips.push(`<span class="server-tag-chip">⏱️ ${sv.tickRate}Hz</span>`);
+        }
+        if (sv.protocol) {
+            chips.push(`<span class="server-tag-chip">🔌 Protocol v${sv.protocol}</span>`);
+        }
+        if (network === 'haulmp') {
+            chips.push(`<span class="server-tag-chip">🗺️ Live Map</span>`);
+        }
+
+        // Right-side metric: queue for TMP, region for TLMP, network label otherwise
+        let rightMetricHtml = `<span class="server-queue-tag">No Queue</span>`;
+        if (sv.queue > 0) {
+            rightMetricHtml = `<span class="server-queue-tag has-queue">⏳ Queue: ${sv.queue}</span>`;
+        } else if (sv.region) {
+            rightMetricHtml = `<span class="server-queue-tag">🌍 ${escapeHtml(sv.region)}</span>`;
+        } else if (network !== 'truckersmp') {
+            rightMetricHtml = `<span class="server-queue-tag">${escapeHtml(netLabel)}</span>`;
+        }
+
+        const playersText = maxPlayers > 0
+            ? `${players.toLocaleString()} / ${maxPlayers.toLocaleString()} <span style="color: var(--text-muted); font-weight: normal; font-size: 9px;">(${pct}%)</span>`
+            : `${players.toLocaleString()} online`;
 
         return `
             <div class="server-card">
                 <div class="server-card-header">
                     <div class="server-title-group">
+                        <span class="server-network-badge ${escapeHtml(network)}" title="${escapeHtml(netLabel)}">${escapeHtml(netShort)}</span>
                         <span class="server-game-badge ${gameClass}">${game}</span>
                         <span class="server-name">${escapeHtml(sv.name)}</span>
                     </div>
@@ -2872,16 +3016,12 @@ function renderServersList() {
                 </div>
 
                 <div class="server-metrics-row">
-                    <span class="server-players-count">${(sv.players || 0).toLocaleString()} / ${(sv.maxplayers || 0).toLocaleString()} <span style="color: var(--text-muted); font-weight: normal; font-size: 9px;">(${pct}%)</span></span>
-                    ${queueHtml}
+                    <span class="server-players-count">${playersText}</span>
+                    ${rightMetricHtml}
                 </div>
 
                 <div class="server-meta-tags">
-                    ${limiterTag}
-                    ${collisionTag}
-                    ${promodsTag}
-                    ${carsTag}
-                    ${afkTag}
+                    ${chips.join('')}
                 </div>
             </div>
         `;
@@ -3321,12 +3461,152 @@ function updateDiscordPreview() {
 }
 
 // =======================================================
+//  RELEASE NOTES SANITIZER & FORMATTER (HTML + MARKDOWN)
+// =======================================================
+function sanitizeReleaseNotesHtml(html) {
+    const ALLOWED_TAGS = new Set([
+        'H1', 'H2', 'H3', 'H4', 'P', 'UL', 'OL', 'LI',
+        'STRONG', 'B', 'EM', 'I', 'CODE', 'PRE', 'BR', 'HR',
+        'A', 'BLOCKQUOTE', 'SPAN', 'DIV'
+    ]);
+    const DROP_WITH_CONTENT = new Set(['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'EMBED', 'NOSCRIPT', 'TEMPLATE']);
+
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(html, 'text/html');
+
+    function cleanNode(node) {
+        if (node.nodeType === Node.TEXT_NODE) {
+            return document.createTextNode(node.textContent || '');
+        }
+        if (node.nodeType !== Node.ELEMENT_NODE) {
+            return null;
+        }
+
+        const tag = node.tagName.toUpperCase();
+        if (DROP_WITH_CONTENT.has(tag)) {
+            return null;
+        }
+
+        if (!ALLOWED_TAGS.has(tag)) {
+            const frag = document.createDocumentFragment();
+            Array.from(node.childNodes).forEach(child => {
+                const cleaned = cleanNode(child);
+                if (cleaned) frag.appendChild(cleaned);
+            });
+            return frag;
+        }
+
+        const el = document.createElement(tag.toLowerCase());
+        if (tag === 'A') {
+            const href = (node.getAttribute('href') || '').trim();
+            if (/^https?:\/\//i.test(href)) {
+                el.setAttribute('href', href);
+                el.setAttribute('target', '_blank');
+                el.setAttribute('rel', 'noopener noreferrer');
+            }
+        }
+
+        Array.from(node.childNodes).forEach(child => {
+            const cleaned = cleanNode(child);
+            if (cleaned) el.appendChild(cleaned);
+        });
+
+        // Skip empty paragraphs left over from markdown dividers
+        if (tag === 'P' && !el.textContent.trim() && !el.querySelector('br')) {
+            return null;
+        }
+
+        return el;
+    }
+
+    const container = document.createElement('div');
+    Array.from(doc.body.childNodes).forEach(child => {
+        const cleaned = cleanNode(child);
+        if (cleaned) container.appendChild(cleaned);
+    });
+    return container.innerHTML.trim();
+}
+
+function renderMarkdownFallback(md) {
+    const lines = String(md || '').replace(/\r\n/g, '\n').split('\n');
+    const out = [];
+    let inList = false;
+
+    const inlineFormat = (text) => escapeHtml(text)
+        .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
+        .replace(/`([^`]+)`/g, '<code>$1</code>')
+        .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+        .replace(/\*([^*]+)\*/g, '<em>$1</em>');
+
+    for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line) {
+            if (inList) { out.push('</ul>'); inList = false; }
+            continue;
+        }
+        if (/^---+$/.test(line)) {
+            if (inList) { out.push('</ul>'); inList = false; }
+            out.push('<hr>');
+            continue;
+        }
+        const headingMatch = line.match(/^(#{1,4})\s+(.+)$/);
+        if (headingMatch) {
+            if (inList) { out.push('</ul>'); inList = false; }
+            const level = Math.min(4, Math.max(2, headingMatch[1].length));
+            out.push(`<h${level}>${inlineFormat(headingMatch[2])}</h${level}>`);
+            continue;
+        }
+        const bulletMatch = line.match(/^[-*•]\s+(.+)$/);
+        if (bulletMatch) {
+            if (!inList) { out.push('<ul>'); inList = true; }
+            out.push(`<li>${inlineFormat(bulletMatch[1])}</li>`);
+            continue;
+        }
+        if (inList) { out.push('</ul>'); inList = false; }
+        out.push(`<p>${inlineFormat(line)}</p>`);
+    }
+    if (inList) out.push('</ul>');
+    return out.join('');
+}
+
+function formatReleaseNotesHtml(rawNotes) {
+    if (!rawNotes) {
+        return '<p>A new version of Tracker is available on GitHub with enhancements, performance improvements, and bug fixes.</p>';
+    }
+
+    let combined = '';
+    if (Array.isArray(rawNotes)) {
+        combined = rawNotes.map(entry => {
+            if (typeof entry === 'string') return entry;
+            const verHeader = entry.version ? `<h3>v${escapeHtml(String(entry.version))}</h3>` : '';
+            return `${verHeader}${entry.note || ''}`;
+        }).join('<hr>');
+    } else {
+        combined = String(rawNotes);
+    }
+
+    combined = combined.trim();
+    if (!combined) {
+        return '<p>A new version of Tracker is available on GitHub with enhancements, performance improvements, and bug fixes.</p>';
+    }
+
+    // electron-updater returns GitHub release notes as pre-rendered HTML
+    const looksLikeHtml = /<\/?(?:h[1-6]|p|ul|ol|li|strong|em|code|br|hr|div|a)\b/i.test(combined);
+    if (looksLikeHtml) {
+        const clean = sanitizeReleaseNotesHtml(combined);
+        if (clean) return clean;
+    }
+
+    return renderMarkdownFallback(combined);
+}
+
+// =======================================================
 //  AUTO-UPDATER LOGIC (GITHUB RELEASES)
 // =======================================================
 function setupAutoUpdater() {
     let isUpdateDownloaded = false;
     let manualCheckTriggered = false;
-    let currentAppVer = '1.1.6';
+    let currentAppVer = '1.1.7';
 
     // Retrieve current app version
     ipcRenderer.invoke('get-app-version').then((ver) => {
@@ -3489,17 +3769,17 @@ function setupAutoUpdater() {
 
         if (updateBadgeDot) updateBadgeDot.style.display = 'block';
 
-        if (updateModalTitle) updateModalTitle.textContent = 'Downloading Update... 🚀';
+        if (updateModalTitle) updateModalTitle.textContent = 'Update Available! 🚀';
         if (updateModalVersionTag) updateModalVersionTag.textContent = `v${info.version}`;
         if (updateNewVer) updateNewVer.textContent = `v${info.version}`;
+        if (info.currentVersion) {
+            currentAppVer = info.currentVersion;
+            const curVerEl = document.getElementById('updateCurrentVer');
+            if (curVerEl) curVerEl.textContent = `v${info.currentVersion}`;
+        }
         if (updateNotesContent) {
-            let notes = info.releaseNotes;
-            if (Array.isArray(notes)) {
-                notes = notes.map(n => n.note || n).join('\n');
-            }
-            updateNotesContent.innerHTML = notes
-                ? escapeHtml(notes).replace(/\n/g, '<br>')
-                : 'A new version of Tracker is available on GitHub with enhancements, performance improvements, and bug fixes.';
+            updateNotesContent.innerHTML = formatReleaseNotesHtml(info.releaseNotes);
+            updateNotesContent.scrollTop = 0;
         }
 
         // Show progress bar immediately since autoDownload is active
@@ -3553,6 +3833,15 @@ function setupAutoUpdater() {
         if (updateBadgeDot) updateBadgeDot.style.display = 'block';
 
         if (updateModalTitle) updateModalTitle.textContent = 'Update Ready to Install! 🎉';
+        if (info && info.version) {
+            if (updateModalVersionTag) updateModalVersionTag.textContent = `v${info.version}`;
+            if (updateNewVer) updateNewVer.textContent = `v${info.version}`;
+        }
+        if (info && info.releaseNotes && updateNotesContent) {
+            updateNotesContent.innerHTML = formatReleaseNotesHtml(info.releaseNotes);
+            updateNotesContent.scrollTop = 0;
+        }
+        if (updateProgressSection) updateProgressSection.style.display = 'flex';
         if (progressStatus) progressStatus.textContent = 'Download complete & verified!';
         if (progressBarFill) {
             progressBarFill.style.width = '100%';

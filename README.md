@@ -1,4 +1,4 @@
-# 🚛 Tracker (v1.1.6)
+# 🚛 Tracker (v1.1.7)
 **Developer**: Sukku
 
 A complete standalone overlay telemetry tracker and live TruckersMP companion app for **Euro Truck Simulator 2 (ETS2)** and **American Truck Simulator (ATS)** — compatible with the latest **1.62+** game builds.
@@ -15,12 +15,12 @@ No developer tools, Node.js, or Administrator permissions are required to run th
 3. Tracker starts silently in the **Windows System Tray** and opens automatically once **ETS2** or **ATS** launches (click the tray icon anytime to show/hide manually).
 
 ### Option 2: Setup Installer
-1. Send `Tracker-Setup-1.1.6.exe` to the other computer.
+1. Send `Tracker-Setup-1.1.7.exe` to the other computer.
 2. Run the installer (it does **not** ask for Admin rights and installs directly into user AppData).
 3. It automatically creates a **Desktop Shortcut** and a **Start Menu** entry named `Tracker`.
 
 ### Option 3: Extracted Folder (.zip)
-1. Send `Tracker-1.1.6-win.zip`.
+1. Send `Tracker-1.1.7-win.zip`.
 2. Extract the `.zip` anywhere.
 3. Double-click `Tracker.exe`.
 
@@ -36,7 +36,7 @@ No developer tools, Node.js, or Administrator permissions are required to run th
   - **Auto-Hide on Exit**: Automatically hides back to the system tray and stops the telemetry bridge when the game closes.
   - Dynamic game & version indicators in the titlebar, cockpit telemetry cluster, compact overlay HUD, and Discord Rich Presence.
   - Automatic truck brand/model recognition (Scania, Volvo, Peterbilt, Kenworth, Freightliner, Mack, International, electric trucks, etc.) and game-aware job dispatch presets with updated 1.62+ DLC cities.
-- **Live TruckersMP Servers**: Real-time server statuses (Simulation 1, Simulation 2, ProMods, Arcade, etc.), player queue, and capacity bars.
+- **Live Multi-Network Servers**: Real-time server statuses across **TruckersMP**, **TrucklineMP**, and **HaulMP** with player counts, capacity bars, network/game filters, and feature tags.
 - **Driver Profile Live Sync**: Enter any TruckersMP Player ID or SteamID64 to instantly fetch avatar, roles/groups, join date, and ban history.
 - **Dynamic VTC Info Tab**: Automatically loads the driver's registered VTC on TruckersMP, showing live member count, recruitment status, website, and upcoming VTC events.
 - **In-Game Telemetry HUD (KM/H & MPH)**:
@@ -56,7 +56,7 @@ No developer tools, Node.js, or Administrator permissions are required to run th
 Whenever you want to release an update to all your users:
 
 1. **Bump the Version**:
-   In `package.json`, update `"version": "1.1.7"` (or your next version number) and update `overlay.html` footer version.
+   In `package.json`, update `"version": "1.1.8"` (or your next version number) and update `overlay.html` footer version.
 2. **Recompile the Telemetry Bridge (if `bridge/Program.cs` changed)**:
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\compile_bridge.ps1

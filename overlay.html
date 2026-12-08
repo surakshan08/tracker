@@ -699,7 +699,7 @@
             </div>
 
             <!-- ==========================================
-                 TAB 5: SERVERS (LIVE TRUCKERSMP STATUS)
+                 TAB 5: SERVERS (TRUCKERSMP, TRUCKLINEMP & HAULMP)
                  ========================================== -->
             <div class="tab-content" id="tab-servers">
                 <div class="servers-header-bar">
@@ -709,7 +709,7 @@
                     </div>
                     <div class="servers-header-right">
                         <button class="btn-server-action" id="btnRefreshServers"
-                            title="Refresh TruckersMP server status">
+                            title="Refresh TruckersMP, TrucklineMP & HaulMP servers">
                             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                                 stroke-width="2">
                                 <polyline points="23 4 23 10 17 10" />
@@ -718,9 +718,9 @@
                             </svg>
                             Refresh
                         </button>
-                        <a href="https://truckersmp.com/status" class="btn-server-action" target="_blank"
-                            title="Open truckersmp.com/status in browser">
-                            <span>truckersmp.com/status</span>
+                        <a href="https://truckersmp.com/status" class="btn-server-action" id="btnServerStatusLink"
+                            target="_blank" title="Open network status page in browser">
+                            <span id="serverStatusLinkText">truckersmp.com/status</span>
                             <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                                 stroke-width="2">
                                 <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
@@ -751,13 +751,25 @@
                     </div>
                 </div>
 
+                <!-- Multiplayer Network Filter Pills -->
+                <div class="server-network-filters" id="serverNetworkFilters">
+                    <button type="button" class="server-network-btn active" data-network="all">All (<span
+                            id="countNetAll">0</span>)</button>
+                    <button type="button" class="server-network-btn net-tmp" data-network="truckersmp">TruckersMP (<span
+                            id="countNetTMP">0</span>)</button>
+                    <button type="button" class="server-network-btn net-tlmp" data-network="trucklinemp">TrucklineMP (<span
+                            id="countNetTLMP">0</span>)</button>
+                    <button type="button" class="server-network-btn net-hmp" data-network="haulmp">HaulMP (<span
+                            id="countNetHMP">0</span>)</button>
+                </div>
+
                 <!-- Server Game Filter Pills -->
                 <div class="server-filters">
-                    <button class="server-filter-btn active" data-filter="all">All (<span
+                    <button type="button" class="server-filter-btn active" data-filter="all">All (<span
                             id="countAllServers">0</span>)</button>
-                    <button class="server-filter-btn" data-filter="ETS2">ETS2 (<span
+                    <button type="button" class="server-filter-btn" data-filter="ETS2">ETS2 (<span
                             id="countETS2Servers">0</span>)</button>
-                    <button class="server-filter-btn" data-filter="ATS">ATS (<span
+                    <button type="button" class="server-filter-btn" data-filter="ATS">ATS (<span
                             id="countATSServers">0</span>)</button>
                 </div>
 
@@ -964,7 +976,7 @@
             <div class="footer-right">
                 <span class="footer-edition">Tracker</span>
                 <span class="footer-sep">•</span>
-                <span class="footer-version" id="footerVersion" title="Click to check for updates" style="cursor: pointer;">v1.1.6</span>
+                <span class="footer-version" id="footerVersion" title="Click to check for updates" style="cursor: pointer;">v1.1.7</span>
                 <span class="resize-handle" id="resizeHandle" title="Drag to resize / Double-click to reset (450x720)">
                     <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor">
                         <path d="M22 22H20V20H22V22ZM22 18H20V16H22V18ZM18 22H16V20H18V22ZM22 14H20V12H22V14ZM18 18H16V16H18V18ZM14 22H12V20H14V22Z"/>
@@ -1114,7 +1126,7 @@
                         <span class="update-rocket-icon">🚀</span>
                         <div>
                             <h3 id="updateModalTitle">Update Available</h3>
-                            <span class="update-tag" id="updateModalVersionTag">v1.1.6</span>
+                            <span class="update-tag" id="updateModalVersionTag">v1.1.7</span>
                         </div>
                     </div>
                     <button class="modal-close-btn" id="btnCloseUpdateModal">&times;</button>
@@ -1123,12 +1135,12 @@
                     <div class="update-current-compare">
                         <div class="update-ver-col">
                             <span class="update-ver-label">INSTALLED</span>
-                            <span class="update-ver-num" id="updateCurrentVer">v1.1.6</span>
+                            <span class="update-ver-num" id="updateCurrentVer">v1.1.7</span>
                         </div>
                         <div class="update-ver-arrow">➔</div>
                         <div class="update-ver-col">
                             <span class="update-ver-label">NEW VERSION</span>
-                            <span class="update-ver-num new-ver" id="updateNewVer">v1.1.6</span>
+                            <span class="update-ver-num new-ver" id="updateNewVer">v1.1.7</span>
                         </div>
                     </div>
 
